@@ -1,6 +1,6 @@
 # EvalKit
 
-### Systematic LLM testing in a YAML file — catch bugs before users do.
+### Systematic LLM testing in a YAML file. Catch bugs before users do.
 
 EvalKit points at any HTTP endpoint that takes a question and returns an answer,
 runs a YAML-defined test suite (LLM-as-judge + rule + red-team evaluators), and
@@ -14,7 +14,7 @@ estimate, and per-case judge reasoning. No framework coupling, no account setup.
 ## Quickstart (fully local, no API key)
 
 The fastest way to see EvalKit work end-to-end uses Ollama as both the app under
-test and the judge — nothing to sign up for.
+test and the judge, with nothing to sign up for.
 
 ```bash
 python -m venv venv && source venv/bin/activate
@@ -77,7 +77,7 @@ crashes the run.
 ## Choosing a judge
 
 The judge speaks any OpenAI-compatible API, so the same suite runs against a local
-model, an Ollama-hosted cloud model, or OpenRouter — just change the `llm_judge` block:
+model, an Ollama-hosted cloud model, or OpenRouter. Just change the `llm_judge` block:
 
 ```yaml
 # Local Ollama (default base_url http://localhost:11434/v1, no key)
