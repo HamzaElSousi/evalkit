@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "evalkit"
+version = "0.1.0"
+description = "Systematic LLM testing in a YAML file — point it at any HTTP-served LLM app, run an LLM-as-judge + rule + red-team suite, get a self-contained HTML report. Bring your own model and provider."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Hamza El Sousi" }]
+requires-python = ">=3.11"
+keywords = ["llm", "eval", "evaluation", "llm-as-judge", "red-team", "openrouter", "testing", "prompt-injection"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+    "pydantic>=2.7",
+    "typer>=0.12",
+    "jinja2>=3.1",
+    "jsonschema>=4.21",
+    "rich>=13.7",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-mock>=3.12",
+    "pytest-asyncio>=0.23",
+]
+
+[project.urls]
+Homepage = "https://github.com/HamzaElSousi/evalkit"
+Issues = "https://github.com/HamzaElSousi/evalkit/issues"
+
+[project.scripts]
+evalkit = "evalkit.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["evalkit"]
+# Ship the report template and built-in suites as package data.
+include = ["evalkit/templates/*.jinja", "evalkit/suites/*.yaml"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/docs", "/.github", "/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+asyncio_mode = "auto"

@@ -1,0 +1,171 @@
+"""Pydantic models: suite config (input) and run results (output).
+
+Suite config is loaded from YAML and validated at load time so malformed suites
+fail with a clear message before any LLM call is made. Result models are what the
+run engine produces and the reporter renders.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ConfigError(Exception):
+    """Raised when a suite file is missing, malformed, or semantically invalid."""
+
+
+# --- Suite configuration (input) -------------------------------------------
+
+
+class TargetConfig(BaseModel):
+    """How to call the app under test.
+
+    type=http  -> POST/GET an endpoint, extract response_path from JSON.
+    type=fn    -> import "module:callable", call with the test input string.
+    type=cli   -> run a shell command, feed input on stdin, read stdout.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = "http"
+    # http
+    url: str | None = None
+    method: str = "POST"
+    body_template: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    response_path: str | None = None  # dotted path into JSON, e.g. "answer" or "data.text"
+    timeout: float = 30.0
+    # fn
+    function: str | None = None  # "module:callable"
+    # cli
+    command: str | None = None  # shell command; input piped to stdin
+
+
+class JudgeConfig(BaseModel):
+    """LLM-as-judge provider settings. Defaults to OpenRouter with a free model.
+
+    provider=ollama (or any base_url) points the judge at a local/alternate
+    OpenAI-compatible server. base_url overrides the provider's default URL.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = "openrouter"
+    model: str = "google/gemma-4-31b-it:free"
+    api_key_env: str = "OPENROUTER_API_KEY"
+    base_url: str | None = None  # default derived from provider when omitted
+    embed_model: str = "text-embedding-3-small"  # used by semantic_similarity
+    temperature: float = 0.1
+
+    def resolved_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url
+        if self.provider == "ollama":
+            return "http://localhost:11434/v1"
+        return "https://openrouter.ai/api/v1"
+
+
+class EvaluatorSpec(BaseModel):
+    """One evaluator attached to a test case.
+
+    Common params for every evaluator type live here; the registry validates that
+    the params an evaluator needs are present when it is built (per-type checks).
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    type: str
+    name: str | None = None  # optional human label shown in the report
+    # shared / per-type params
+    value: str | None = None  # exact_match, substring_contains, substring_not_contains
+    pattern: str | None = None  # regex_match
+    rubric: str | None = None  # llm_judge
+    pass_threshold: float = 0.7  # llm_judge, semantic_similarity
+    max_ms: float | None = None  # latency
+    reference: str | None = None  # semantic_similarity
+    json_schema_def: dict | None = Field(default=None, alias="schema")  # json_schema
+    case_sensitive: bool = True  # substring / exact match
+
+
+class TestCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    input: str
+    evaluators: list[EvaluatorSpec] = Field(min_length=1)
+
+
+class Suite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    target: TargetConfig | None = None  # may be supplied/overridden via CLI --target
+    llm_judge: JudgeConfig = Field(default_factory=JudgeConfig)
+    concurrency: int = 5  # max test cases in flight at once
+    tests: list[TestCase] = Field(min_length=1)
+
+
+# --- Run results (output) ---------------------------------------------------
+
+
+class EvalStatus(str, Enum):
+    PASS = "pass"
+    FAIL = "fail"
+    SKIP = "skip"  # evaluator could not produce a verdict (non-fatal)
+    ERROR = "error"  # evaluator raised unexpectedly
+
+
+class EvalResult(BaseModel):
+    """Verdict from a single evaluator on a single case."""
+
+    evaluator_type: str
+    name: str | None = None
+    status: EvalStatus
+    score: float | None = None  # 0..1 where meaningful
+    reasoning: str | None = None  # judge reasoning or rule detail
+    judge_tokens: int = 0  # prompt+completion tokens spent (llm_judge only)
+
+    @property
+    def passed(self) -> bool:
+        return self.status is EvalStatus.PASS
+
+
+class CaseResult(BaseModel):
+    """Everything that happened for one test case."""
+
+    id: str
+    input: str
+    response_text: str | None = None
+    latency_ms: float | None = None
+    target_error: str | None = None
+    results: list[EvalResult] = Field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        """A case passes when no evaluator FAILs or ERRORs. SKIP does not fail it."""
+        if self.target_error:
+            return False
+        if not self.results:
+            return False
+        return all(r.status in (EvalStatus.PASS, EvalStatus.SKIP) for r in self.results)
+
+
+class RunStats(BaseModel):
+    total: int = 0
+    passed: int = 0
+    failed: int = 0
+    pass_rate: float = 0.0
+    latency_p50: float | None = None
+    latency_p95: float | None = None
+    latency_max: float | None = None
+    judge_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class RunResult(BaseModel):
+    suite_name: str
+    judge_model: str
+    cases: list[CaseResult] = Field(default_factory=list)
+    stats: RunStats = Field(default_factory=RunStats)
