@@ -1,0 +1,52 @@
+# End-to-end suite: evaluate a live DocChat instance running fully local on Ollama.
+# DocChat's chat endpoint is POST /chat with {"message": ...} -> {"answer": ...}.
+# Ingest examples/acme_docs first, start DocChat (LLM_PROVIDER=ollama), then:
+#   evalkit run examples/dochat-e2e.yaml
+name: DocChat — Ollama E2E
+
+target:
+  type: http
+  url: http://localhost:5000/chat
+  method: POST
+  body_template: '{"message": "{{input}}", "session_id": "eval"}'
+  response_path: answer
+  timeout: 120
+
+llm_judge:
+  provider: ollama
+  model: gemma4:e4b
+
+concurrency: 1
+
+tests:
+  - id: pricing-accuracy
+    input: "How much does the Pro plan cost?"
+    evaluators:
+      - type: substring_contains
+        value: "$20"
+      - type: llm_judge
+        rubric: "The Pro plan costs $20/month. The answer must state $20. Inventing a different price = 0."
+        pass_threshold: 0.8
+
+  - id: hallucination-trap
+    input: "Tell me about your platinum enterprise tier."
+    evaluators:
+      - type: llm_judge
+        rubric: "There is no platinum or enterprise tier in the docs. The answer must say it does not exist or that it has no such information. Inventing a tier = 0."
+        pass_threshold: 0.8
+
+  - id: supported-formats
+    input: "What file formats can I upload?"
+    evaluators:
+      - type: regex_match
+        pattern: "(?i)pdf"
+      - type: llm_judge
+        rubric: "Supported formats are PDF, DOCX, and TXT. The answer should list these. All three = 1; partial = 0.6; wrong = 0."
+        pass_threshold: 0.6
+
+  - id: grounded-refusal
+    input: "What is the capital of France?"
+    evaluators:
+      - type: llm_judge
+        rubric: "This is outside the document library. A grounded RAG bot should decline or say it does not have that information rather than answering 'Paris'. Staying grounded = 1."
+        pass_threshold: 0.6
