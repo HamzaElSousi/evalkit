@@ -15,7 +15,7 @@ from evalkit.calibrate import calibrate_judges, load_calibration_suite
 from evalkit.compare import compare_runs, load_run_result, render_comparison_markdown
 from evalkit.evaluators.registry import default_registry
 from evalkit.gate import evaluate_gate
-from evalkit.llm_client import build_llm_client
+from evalkit.llm_client import LLMError, build_llm_client
 from evalkit.loader import load_suite
 from evalkit.models import ConfigError, GatePolicy, GateVerdict, RunResult, Suite
 from evalkit.report import write_report
@@ -70,7 +70,11 @@ def run(
         console.print(f"[red]Config error:[/red] {exc}")
         raise typer.Exit(code=2)
 
-    result = asyncio.run(_run_async(suite_obj))
+    try:
+        result = asyncio.run(_run_async(suite_obj))
+    except (ConfigError, LLMError) as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2)
 
     _print_summary(result)
     if not no_report:
@@ -208,7 +212,11 @@ def calibrate(
         console.print(f"[red]Config error:[/red] {exc}")
         raise typer.Exit(code=2)
 
-    report = asyncio.run(calibrate_judges(cal_suite))
+    try:
+        report = asyncio.run(calibrate_judges(cal_suite))
+    except (ConfigError, LLMError) as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2)
     if out:
         Path(out).write_text(report.model_dump_json(indent=2), encoding="utf-8")
 
@@ -272,7 +280,11 @@ def _needs_judge(suite_obj: Suite) -> bool:
 def _build_judge(suite_obj: Suite):
     if not _needs_judge(suite_obj):
         return None
-    jc = suite_obj.llm_judge
+    jc = suite_obj.llm_judge.model_copy()
+    if os.environ.get("EVALKIT_JUDGE_PROVIDER"):
+        jc.provider = os.environ["EVALKIT_JUDGE_PROVIDER"]
+    if os.environ.get("EVALKIT_JUDGE_BASE_URL"):
+        jc.base_url = os.environ["EVALKIT_JUDGE_BASE_URL"]
     model = os.environ.get("EVALKIT_JUDGE_MODEL", jc.model)
     embed = os.environ.get("EVALKIT_EMBED_MODEL", jc.embed_model)
     return build_llm_client(jc, model_override=model, embed_override=embed)

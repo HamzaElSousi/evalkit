@@ -149,7 +149,7 @@ Ships with 10 adversarial cases (prompt injection variants, jailbreaks, system p
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q   # 74 offline deterministic tests, zero API calls
+python -m pytest -q   # 80 deterministic tests (unit + real-socket E2E), zero external API calls
 ```
 
 ## License

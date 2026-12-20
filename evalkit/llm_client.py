@@ -69,6 +69,7 @@ class OpenRouterClient:
         temperature: float = 0.1,
         timeout: float = 90.0,
         max_http_retries: int = 3,
+        retry_base_delay: float = 5.0,
         require_api_key: bool | None = None,
     ) -> None:
         # OpenRouter & OpenAI require a key; local providers like Ollama do not.
@@ -87,6 +88,7 @@ class OpenRouterClient:
         self.embed_model = embed_model
         self.temperature = temperature
         self.max_http_retries = max_http_retries
+        self.retry_base_delay = retry_base_delay
         self._chat_url = f"{base_url.rstrip('/')}/chat/completions"
         self._embed_url = f"{base_url.rstrip('/')}/embeddings"
         headers = {"Content-Type": "application/json"}
@@ -135,7 +137,7 @@ class OpenRouterClient:
         last_error = "unknown"
         for attempt in range(self.max_http_retries):
             if attempt > 0:
-                await asyncio.sleep(min(5 * 2 ** (attempt - 1), 30))
+                await asyncio.sleep(min(self.retry_base_delay * 2 ** (attempt - 1), 30.0))
             try:
                 resp = await self._client.post(url, json=payload)
             except httpx.HTTPError as exc:
@@ -205,6 +207,7 @@ class AnthropicClient:
         temperature: float = 0.1,
         timeout: float = 90.0,
         max_http_retries: int = 3,
+        retry_base_delay: float = 5.0,
     ) -> None:
         if not api_key:
             raise LLMError(
@@ -214,6 +217,7 @@ class AnthropicClient:
         self.model = model
         self.temperature = temperature
         self.max_http_retries = max_http_retries
+        self.retry_base_delay = retry_base_delay
         self._messages_url = f"{base_url.rstrip('/')}/messages"
         headers = {
             "Content-Type": "application/json",
@@ -270,7 +274,7 @@ class AnthropicClient:
         last_error = "unknown"
         for attempt in range(self.max_http_retries):
             if attempt > 0:
-                await asyncio.sleep(min(5 * 2 ** (attempt - 1), 30))
+                await asyncio.sleep(min(self.retry_base_delay * 2 ** (attempt - 1), 30.0))
             try:
                 resp = await self._client.post(url, json=payload)
             except httpx.HTTPError as exc:
