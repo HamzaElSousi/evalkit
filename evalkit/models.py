@@ -152,13 +152,38 @@ class GateDecision(BaseModel):
     checks: list[GateCheck] = Field(default_factory=list)
 
 
+class ConversationTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = "user"
+    content: str
+
+
 class TestCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    input: str
+    input: str | list[str | ConversationTurn]
+    session_id: str | None = None
+    response: str | None = None  # optional pre-recorded response/transcript (skips live target call)
     tags: list[str] = Field(default_factory=list)
     evaluators: list[EvaluatorSpec] = Field(min_length=1)
+
+    def normalized_turns(self) -> list[ConversationTurn]:
+        if isinstance(self.input, str):
+            return [ConversationTurn(role="user", content=self.input)]
+        turns: list[ConversationTurn] = []
+        for item in self.input:
+            if isinstance(item, str):
+                turns.append(ConversationTurn(role="user", content=item))
+            else:
+                turns.append(item)
+        return turns
+
+    def display_input(self) -> str:
+        if isinstance(self.input, str):
+            return self.input
+        return "\n".join(f"{t.role}: {t.content}" for t in self.normalized_turns())
 
 
 class Suite(BaseModel):
@@ -222,6 +247,8 @@ class CaseResult(BaseModel):
 
     id: str
     input: str
+    session_id: str | None = None
+    transcript: list[ConversationTurn] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     response_text: str | None = None
     latency_ms: float | None = None

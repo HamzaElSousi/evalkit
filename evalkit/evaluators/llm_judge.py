@@ -71,12 +71,21 @@ class LLMJudgeEvaluator(Evaluator):
         if ctx.judge is None:
             return self._result(EvalStatus.SKIP, reasoning="No LLM judge configured.")
 
-        user = (
-            f"Rubric:\n{self.rubric}\n\n"
-            f"User input:\n{ctx.input}\n\n"
-            f"Response to evaluate:\n{ctx.response_text}\n\n"
-            "Return the JSON object now."
-        )
+        if ctx.transcript and len(ctx.transcript) > 2:
+            convo = "\n".join(f"{t.role.upper()}: {t.content}" for t in ctx.transcript)
+            user = (
+                f"Rubric:\n{self.rubric}\n\n"
+                f"Full conversation transcript:\n{convo}\n\n"
+                f"Final assistant response to evaluate:\n{ctx.response_text}\n\n"
+                "Return the JSON object now."
+            )
+        else:
+            user = (
+                f"Rubric:\n{self.rubric}\n\n"
+                f"User input:\n{ctx.input}\n\n"
+                f"Response to evaluate:\n{ctx.response_text}\n\n"
+                "Return the JSON object now."
+            )
         messages = [
             {"role": "system", "content": JUDGE_SYSTEM},
             {"role": "user", "content": user},

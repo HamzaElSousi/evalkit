@@ -75,12 +75,24 @@ def extract_path(data: object, path: str | None) -> str | None:
     return current if isinstance(current, str) else json.dumps(current)
 
 
-def render_body(template: str, input_text: str) -> str:
-    """Render a body_template, substituting {{input}} with a JSON-safe string."""
+def render_body(
+    template: str,
+    input_text: str,
+    *,
+    session_id: str | None = None,
+    history: list[dict] | None = None,
+) -> str:
+    """Render a body_template, substituting {{input}}, {{session_id}}, and {{history}}."""
     # json.dumps gives us proper escaping, then strip the surrounding quotes so the
     # value drops cleanly into the template's existing quotes.
     safe = json.dumps(input_text)[1:-1]
-    return template.replace("{{input}}", safe)
+    rendered = template.replace("{{input}}", safe)
+    if "{{session_id}}" in rendered:
+        safe_sid = json.dumps(session_id or "")[1:-1]
+        rendered = rendered.replace("{{session_id}}", safe_sid)
+    if "{{history}}" in rendered:
+        rendered = rendered.replace("{{history}}", json.dumps(history or []))
+    return rendered
 
 
 class HttpTarget(Target):
@@ -89,15 +101,29 @@ class HttpTarget(Target):
         headers = {**DEFAULT_HEADERS, **config.headers}
         self._client = httpx.AsyncClient(timeout=config.timeout, headers=headers)
 
-    async def call(self, input_text: str) -> TargetResponse:
+    async def call(
+        self,
+        input_text: str,
+        *,
+        session_id: str | None = None,
+        history: list[dict] | None = None,
+    ) -> TargetResponse:
         cfg = self.config
         method = cfg.method.upper()
         start = time.perf_counter()
         try:
             if method == "GET":
-                resp = await self._client.get(cfg.url, params={"input": input_text})
+                params = {"input": input_text}
+                if session_id:
+                    params["session_id"] = session_id
+                resp = await self._client.get(cfg.url, params=params)
             else:
-                body = render_body(cfg.body_template or '{"input": "{{input}}"}', input_text)
+                body = render_body(
+                    cfg.body_template or '{"input": "{{input}}"}',
+                    input_text,
+                    session_id=session_id,
+                    history=history,
+                )
                 resp = await self._client.request(
                     method, cfg.url, content=body.encode("utf-8")
                 )

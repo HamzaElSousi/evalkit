@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from evalkit.llm_client import OpenRouterClient
-from evalkit.models import EvalResult, EvalStatus, EvaluatorSpec
+from evalkit.models import ConversationTurn, EvalResult, EvalStatus, EvaluatorSpec
 
 
 @dataclass
 class EvalContext:
-    """Everything an evaluator needs to judge one response."""
+    """Everything an evaluator needs to judge one response (single or multi-turn)."""
 
     input: str
     response_text: str | None
     latency_ms: float | None
     judge: OpenRouterClient | None = None  # None when no judge is configured
+    transcript: list[ConversationTurn] = field(default_factory=list)
+    session_id: str | None = None
 
 
 class Evaluator:

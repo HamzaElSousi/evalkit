@@ -64,7 +64,7 @@ def run(
     try:
         suite_obj = _resolve_suite(suite_path, suite)
         _apply_target_overrides(suite_obj, target, body_template, response_path)
-        if suite_obj.target is None:
+        if suite_obj.target is None and any(c.response is None for c in suite_obj.tests):
             raise ConfigError("No target configured. Add a 'target:' block or pass --target.")
     except ConfigError as exc:
         console.print(f"[red]Config error:[/red] {exc}")
@@ -279,7 +279,7 @@ def _build_judge(suite_obj: Suite):
 
 
 async def _run_async(suite_obj: Suite) -> RunResult:
-    target = build_target(suite_obj.target)
+    target = build_target(suite_obj.target) if suite_obj.target is not None else None
     judge = _build_judge(suite_obj)
     done = 0
     total = len(suite_obj.tests)
@@ -297,7 +297,8 @@ async def _run_async(suite_obj: Suite) -> RunResult:
     try:
         return await engine.run()
     finally:
-        await target.aclose()
+        if target is not None:
+            await target.aclose()
         if judge is not None:
             await judge.aclose()
 

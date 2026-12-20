@@ -10,6 +10,7 @@ SHIP / WARN / BLOCK release decision automatically.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from typing import Callable
 
@@ -21,6 +22,7 @@ from evalkit.gate import evaluate_gate
 from evalkit.llm_client import ChatResult
 from evalkit.models import (
     CaseResult,
+    ConversationTurn,
     EvalResult,
     EvalStatus,
     RunResult,
@@ -29,7 +31,7 @@ from evalkit.models import (
     TrialResult,
 )
 from evalkit.stats import bootstrap_mean_ci
-from evalkit.target import Target
+from evalkit.target import Target, TargetResponse
 
 ProgressCb = Callable[[CaseResult], None]
 
@@ -154,43 +156,130 @@ class RunEngine:
             run_result.gate_decision = evaluate_gate(run_result, self.suite.gate)
         return run_result
 
+    async def _call_target_turn(
+        self, turn_text: str, *, session_id: str | None, history: list[dict]
+    ) -> TargetResponse:
+        """Invoke target.call, passing session_id/history only when accepted."""
+        sig = inspect.signature(self.target.call)
+        kwargs: dict = {}
+        if "session_id" in sig.parameters:
+            kwargs["session_id"] = session_id
+        if "history" in sig.parameters:
+            kwargs["history"] = history
+        return await self.target.call(turn_text, **kwargs)
+
     async def _execute_one_trial(
         self, case, *, target_sem: asyncio.Semaphore, judge
-    ) -> tuple[str | None, float | None, str | None, int, int, int, float, list[EvalResult]]:
-        async with target_sem:
-            resp = await self.target.call(case.input)
+    ) -> tuple[
+        str | None,
+        float | None,
+        str | None,
+        int,
+        int,
+        int,
+        float,
+        list[EvalResult],
+        list[ConversationTurn],
+    ]:
+        # Pre-recorded response/transcript path (e.g. VoiceAgent or shadow exports).
+        if case.response is not None:
+            transcript = list(case.normalized_turns())
+            transcript.append(ConversationTurn(role="assistant", content=case.response))
+            ctx = EvalContext(
+                input=case.display_input(),
+                response_text=case.response,
+                latency_ms=0.0,
+                judge=judge,
+                transcript=transcript,
+                session_id=case.session_id,
+            )
+            results = list(
+                await asyncio.gather(*(_safe_eval(ev, ctx) for ev in self._evaluators[case.id]))
+            )
+            return case.response, 0.0, None, 0, 0, 0, 0.0, results, transcript
 
-        t_prompt, t_comp, t_total = _parse_usage(resp.usage)
+        if self.target is None:
+            return None, None, "No target configured and no recorded response provided.", 0, 0, 0, 0.0, [], []
+
+        turns = case.normalized_turns()
+        session_id = case.session_id or (f"evalkit-{case.id}" if len(turns) > 1 else None)
+        transcript: list[ConversationTurn] = []
+        history_dicts: list[dict] = []
+        total_lat = 0.0
+        tp_sum = tc_sum = tt_sum = 0
+        cost_sum = 0.0
+        last_text: str | None = None
         target_model = self.suite.target.model if self.suite.target else None
-        t_cost = estimate_cost(
-            target_model,
-            t_total,
-            prompt_tokens=t_prompt if (t_prompt or t_comp) else None,
-            completion_tokens=t_comp if (t_prompt or t_comp) else None,
-        )
-        if resp.error:
-            return resp.text, resp.latency_ms, resp.error, t_prompt, t_comp, t_total, t_cost, []
+
+        for turn in turns:
+            if turn.role != "user":
+                # Seed prior system/assistant context directly into history.
+                transcript.append(turn)
+                history_dicts.append({"role": turn.role, "content": turn.content})
+                continue
+
+            async with target_sem:
+                resp = await self._call_target_turn(
+                    turn.content, session_id=session_id, history=list(history_dicts)
+                )
+
+            total_lat += resp.latency_ms
+            t_prompt, t_comp, t_total = _parse_usage(resp.usage)
+            tp_sum += t_prompt
+            tc_sum += t_comp
+            tt_sum += t_total
+            cost_sum += estimate_cost(
+                target_model,
+                t_total,
+                prompt_tokens=t_prompt if (t_prompt or t_comp) else None,
+                completion_tokens=t_comp if (t_prompt or t_comp) else None,
+            )
+
+            transcript.append(turn)
+            history_dicts.append({"role": turn.role, "content": turn.content})
+            if resp.error:
+                return resp.text, total_lat, resp.error, tp_sum, tc_sum, tt_sum, cost_sum, [], transcript
+
+            last_text = resp.text
+            if resp.text is not None:
+                transcript.append(ConversationTurn(role="assistant", content=resp.text))
+                history_dicts.append({"role": "assistant", "content": resp.text})
 
         ctx = EvalContext(
-            input=case.input,
-            response_text=resp.text,
-            latency_ms=resp.latency_ms,
+            input=case.display_input(),
+            response_text=last_text,
+            latency_ms=total_lat,
             judge=judge,
+            transcript=transcript if len(turns) > 1 else [],
+            session_id=session_id,
         )
         results = list(
             await asyncio.gather(*(_safe_eval(ev, ctx) for ev in self._evaluators[case.id]))
         )
-        return resp.text, resp.latency_ms, None, t_prompt, t_comp, t_total, t_cost, results
+        return (
+            last_text,
+            total_lat,
+            None,
+            tp_sum,
+            tc_sum,
+            tt_sum,
+            cost_sum,
+            results,
+            transcript if len(turns) > 1 else [],
+        )
 
     async def _run_case(self, case, *, target_sem: asyncio.Semaphore, judge) -> CaseResult:
         n_trials = max(1, self.suite.trials)
+        display_in = case.display_input()
         if n_trials == 1:
-            text, lat, err, tp, tc, tt, cost, results = await self._execute_one_trial(
+            text, lat, err, tp, tc, tt, cost, results, transcript = await self._execute_one_trial(
                 case, target_sem=target_sem, judge=judge
             )
             return CaseResult(
                 id=case.id,
-                input=case.input,
+                input=display_in,
+                session_id=case.session_id,
+                transcript=transcript,
                 tags=list(case.tags),
                 response_text=text,
                 latency_ms=lat,
@@ -213,7 +302,8 @@ class RunEngine:
         latencies: list[float] = []
         tp_sum = tc_sum = tt_sum = 0
         cost_sum = 0.0
-        for idx, (text, lat, err, tp, tc, tt, cost, results) in enumerate(raw_trials):
+        rep_transcript: list[ConversationTurn] = []
+        for idx, (text, lat, err, tp, tc, tt, cost, results, transcript) in enumerate(raw_trials):
             passed = _single_trial_passed(err, results)
             trial_objs.append(
                 TrialResult(
@@ -225,6 +315,8 @@ class RunEngine:
                     results=results,
                 )
             )
+            if not rep_transcript and transcript:
+                rep_transcript = transcript
             if lat is not None:
                 latencies.append(lat)
             tp_sum += tp
@@ -234,12 +326,12 @@ class RunEngine:
 
         passed_count = sum(1 for t in trial_objs if t.passed)
         pass_rate = passed_count / n_trials
-        # Surface the first failing trial (if any) as the representative output for inspection,
-        # otherwise the first trial.
         rep = next((t for t in trial_objs if not t.passed), trial_objs[0])
         return CaseResult(
             id=case.id,
-            input=case.input,
+            input=display_in,
+            session_id=case.session_id,
+            transcript=rep_transcript,
             tags=list(case.tags),
             response_text=rep.response_text,
             latency_ms=(sum(latencies) / len(latencies)) if latencies else None,

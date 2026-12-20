@@ -10,13 +10,21 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg);
          font:15px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
-  .wrap { max-width:960px; margin:0 auto; padding:32px 20px 64px; }
+  .wrap { max-width:980px; margin:0 auto; padding:32px 20px 64px; }
   h1 { font-size:22px; margin:0 0 4px; }
   .sub { color:var(--mut); margin:0 0 24px; font-size:13px; }
+  .banner { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--accent);
+            border-radius:10px; padding:14px 16px; margin-bottom:24px; }
+  .banner.SHIP { border-left-color:var(--pass); }
+  .banner.WARN { border-left-color:var(--skip); }
+  .banner.BLOCK { border-left-color:var(--fail); }
+  .banner-title { font-weight:700; font-size:14px; margin-bottom:6px; }
+  .checks { display:flex; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--mut); }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:28px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
   .card .label { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
-  .card .val { font-size:26px; font-weight:600; margin-top:6px; }
+  .card .val { font-size:24px; font-weight:600; margin-top:6px; }
+  .card .hint { color:var(--mut); font-size:11px; margin-top:4px; }
   .pass { color:var(--pass); } .fail { color:var(--fail); } .skip { color:var(--skip); }
   h2 { font-size:15px; text-transform:uppercase; letter-spacing:.04em; color:var(--mut);
        border-bottom:1px solid var(--line); padding-bottom:8px; margin:32px 0 16px; }
@@ -25,13 +33,13 @@
   .hist .bar span { position:absolute; top:-18px; left:0; right:0; text-align:center; font-size:11px; color:var(--mut); }
   .hticks { display:flex; gap:4px; margin-top:4px; }
   .hticks div { flex:1; text-align:center; font-size:10px; color:var(--mut); }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:16px; }
   th,td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mut); font-weight:600; }
   .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
-  .pill.PASS { background:rgba(52,211,153,.15); color:var(--pass); }
-  .pill.FAIL { background:rgba(248,113,113,.15); color:var(--fail); }
-  .pill.SKIP { background:rgba(251,191,36,.15); color:var(--skip); }
+  .pill.PASS, .pill.SHIP { background:rgba(52,211,153,.15); color:var(--pass); }
+  .pill.FAIL, .pill.BLOCK { background:rgba(248,113,113,.15); color:var(--fail); }
+  .pill.SKIP, .pill.WARN { background:rgba(251,191,36,.15); color:var(--skip); }
   .pill.ERROR { background:rgba(248,113,113,.25); color:var(--fail); }
   .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
   .reason { color:var(--mut); }
@@ -45,16 +53,35 @@
 <body>
 <div class="wrap">
   <h1>{{ run.suite_name }}</h1>
-  <p class="sub">Judge model: <span class="mono">{{ run.judge_model }}</span> · {{ stats.total }} test case{{ "s" if stats.total != 1 }}</p>
+  <p class="sub">Judge model: <span class="mono">{{ run.judge_model }}</span> · {{ stats.total }} test case{{ "s" if stats.total != 1 }}{% if stats.trials > 1 %} · {{ stats.trials }} trials/case{% endif %}</p>
+
+  {% if run.gate_decision %}
+  <div class="banner {{ run.gate_decision.verdict.value|upper }}">
+    <div class="banner-title">
+      Release Gate: <span class="pill {{ run.gate_decision.verdict.value|upper }}">{{ run.gate_decision.verdict.value|upper }}</span>
+    </div>
+    <div class="checks">
+      {% for ch in run.gate_decision.checks %}
+      <span><span class="pill {{ 'PASS' if ch.status == 'pass' else ('WARN' if ch.status == 'warn' else 'FAIL') }}">{{ ch.name }}</span> {{ ch.actual }} ({{ ch.threshold }})</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   <div class="cards">
     <div class="card">
       <div class="label">Pass rate</div>
       <div class="val {{ 'pass' if stats.pass_rate >= 0.8 else 'fail' }}">{{ "%.0f"|format(stats.pass_rate * 100) }}%</div>
+      {% if stats.pass_rate_ci_low is not none and stats.pass_rate_ci_high is not none and stats.total > 1 %}
+      <div class="hint">95% CI: {{ "%.0f"|format(stats.pass_rate_ci_low * 100) }}–{{ "%.0f"|format(stats.pass_rate_ci_high * 100) }}%</div>
+      {% endif %}
     </div>
     <div class="card">
       <div class="label">Passed / Failed</div>
       <div class="val"><span class="pass">{{ stats.passed }}</span> / <span class="fail">{{ stats.failed }}</span></div>
+      {% if stats.trials > 1 and stats.pass_at_k_rate is not none %}
+      <div class="hint">pass@{{ stats.trials }}={{ "%.0f"|format(stats.pass_at_k_rate * 100) }}% · pass^{{ stats.trials }}={{ "%.0f"|format(stats.pass_all_k_rate * 100) }}%</div>
+      {% endif %}
     </div>
     <div class="card">
       <div class="label">Latency p50 / p95</div>
@@ -67,12 +94,43 @@
     <div class="card">
       <div class="label">Judge tokens</div>
       <div class="val">{{ "{:,}".format(stats.judge_tokens) }}</div>
+      {% if stats.target_tokens %}
+      <div class="hint">Target tokens: {{ "{:,}".format(stats.target_tokens) }}</div>
+      {% endif %}
     </div>
     <div class="card">
       <div class="label">Est. cost</div>
       <div class="val">${{ "%.4f"|format(stats.cost_usd) }}</div>
+      {% if stats.cascade_total > 0 and stats.cascade_escalation_rate is not none %}
+      <div class="hint">Cascade saved {{ "%.0f"|format((1 - stats.cascade_escalation_rate) * 100) }}% judge calls</div>
+      {% endif %}
     </div>
   </div>
+
+  {% if stats.classification %}
+  {% set cm = stats.classification %}
+  <h2>Decision Model &amp; Classification Metrics</h2>
+  <div class="cards">
+    <div class="card"><div class="label">Accuracy</div><div class="val">{{ "%.1f"|format(cm.accuracy * 100) }}%</div></div>
+    <div class="card"><div class="label">Macro F1</div><div class="val">{{ "%.3f"|format(cm.macro_f1) }}</div></div>
+    <div class="card"><div class="label">ECE (Calibration)</div><div class="val">{% if cm.ece is not none %}{{ "%.3f"|format(cm.ece) }}{% else %}—{% endif %}</div></div>
+    <div class="card"><div class="label">Avg Misclass Cost</div><div class="val">{% if cm.mean_misclassification_cost is not none %}{{ "%.2f"|format(cm.mean_misclassification_cost) }}{% else %}—{% endif %}</div></div>
+  </div>
+  <table>
+    <thead><tr><th>Class</th><th>Precision</th><th>Recall</th><th>F1</th><th>Support</th></tr></thead>
+    <tbody>
+    {% for label, m in cm.per_class.items() %}
+      <tr>
+        <td class="mono">{{ label }}</td>
+        <td class="mono">{{ "%.3f"|format(m.precision) }}</td>
+        <td class="mono">{{ "%.3f"|format(m.recall) }}</td>
+        <td class="mono">{{ "%.3f"|format(m.f1) }}</td>
+        <td class="mono">{{ m.support }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
 
   <h2>Score distribution</h2>
   <div class="hist">
@@ -99,7 +157,12 @@
       {% if r.reasoning %}<div class="reason">{{ r.reasoning }}</div>{% endif %}
     </div>
     {% endfor %}
-    {% if case.response_text %}<div class="resp">{{ case.response_text }}</div>{% endif %}
+    {% if case.transcript %}
+    <div class="resp">{% for t in case.transcript %}{{ t.role|upper }}: {{ t.content }}
+{% endfor %}</div>
+    {% elif case.response_text %}
+    <div class="resp">{{ case.response_text }}</div>
+    {% endif %}
   </details>
   {% endfor %}
   {% endif %}
@@ -123,7 +186,7 @@
     </tbody>
   </table>
 
-  <p class="sub" style="margin-top:32px">Generated by EvalKit · per-case judge reasoning shown above failed cases.</p>
+  <p class="sub" style="margin-top:32px">Generated by EvalKit v0.2.0 · self-contained HTML report.</p>
 </div>
 </body>
 </html>
