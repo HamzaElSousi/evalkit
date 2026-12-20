@@ -69,6 +69,8 @@ class JudgeConfig(BaseModel):
             return "OPENAI_API_KEY"
         if p == "anthropic":
             return "ANTHROPIC_API_KEY"
+        if p == "gemini":
+            return "GEMINI_API_KEY"
         if p == "ollama":
             return ""
         return "OPENROUTER_API_KEY"
@@ -83,6 +85,8 @@ class JudgeConfig(BaseModel):
             return "https://api.openai.com/v1"
         if p == "anthropic":
             return "https://api.anthropic.com/v1"
+        if p == "gemini":
+            return "https://generativelanguage.googleapis.com/v1beta/openai"
         return "https://openrouter.ai/api/v1"
 
 

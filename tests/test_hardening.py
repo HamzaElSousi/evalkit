@@ -13,6 +13,7 @@ from evalkit.evaluators.registry import default_registry
 from evalkit.llm_client import (
     AnthropicClient,
     ChatResult,
+    GeminiClient,
     LLMError,
     OpenAIClient,
     build_llm_client,
@@ -43,6 +44,10 @@ def test_judge_config_resolves_native_providers():
     an = JudgeConfig(provider="anthropic", model="claude-3-5-haiku-latest")
     assert an.resolved_base_url() == "https://api.anthropic.com/v1"
     assert an.resolved_api_key_env() == "ANTHROPIC_API_KEY"
+
+    gm = JudgeConfig(provider="gemini", model="gemini-2.5-flash")
+    assert gm.resolved_base_url() == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert gm.resolved_api_key_env() == "GEMINI_API_KEY"
 
     ol = JudgeConfig(provider="ollama", model="qwen3:4b")
     assert ol.resolved_api_key_env() == ""
@@ -97,6 +102,10 @@ def test_build_llm_client_factory():
     assert isinstance(c1, AnthropicClient)
     c2 = build_llm_client(JudgeConfig(provider="openai", model="gpt-4o-mini"), api_key="k")
     assert isinstance(c2, OpenAIClient)
+    c3 = build_llm_client(JudgeConfig(provider="gemini", model="gemini-2.5-flash"), api_key="k")
+    assert isinstance(c3, GeminiClient)
+    with pytest.raises(LLMError, match="GEMINI_API_KEY"):
+        build_llm_client(JudgeConfig(provider="gemini", model="gemini-2.5-flash"), api_key="")
 
 
 async def test_separate_target_and_judge_concurrency():

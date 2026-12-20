@@ -29,9 +29,13 @@ _MODEL_PRICING: dict[str, tuple[float, float]] = {
     "gpt-4.1-mini": (0.40, 1.60),
     "openai/gpt-4.1": (2.00, 8.00),
     "gpt-4.1": (2.00, 8.00),
-    # Google
+    # Google Gemini
     "google/gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.5-flash": (0.15, 0.60),
     "google/gemini-2.5-pro": (1.25, 10.00),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "google/gemini-2.0-flash": (0.10, 0.40),
+    "gemini-2.0-flash": (0.10, 0.40),
 }
 
 # Legacy blended USD per 1M tokens (used when only total_tokens is known).

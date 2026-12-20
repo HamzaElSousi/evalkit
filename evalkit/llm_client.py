@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -79,9 +80,14 @@ class OpenRouterClient:
             else ("openrouter.ai" in base_url or "api.openai.com" in base_url)
         )
         if not api_key and needs_key:
-            env_hint = "OPENAI_API_KEY" if "api.openai.com" in base_url else "OPENROUTER_API_KEY"
+            if "generativelanguage.googleapis.com" in base_url or self.provider_label == "Gemini":
+                env_hint = "GEMINI_API_KEY"
+            elif "api.openai.com" in base_url:
+                env_hint = "OPENAI_API_KEY"
+            else:
+                env_hint = "OPENROUTER_API_KEY"
             raise LLMError(
-                f"No API key provided for the LLM judge. Set {env_hint} "
+                f"No API key provided for the {self.provider_label} judge. Set {env_hint} "
                 "(or the api_key_env named in your suite)."
             )
         self.model = model
@@ -190,6 +196,35 @@ class OpenAIClient(OpenRouterClient):
             temperature=temperature,
             timeout=timeout,
             max_http_retries=max_http_retries,
+            require_api_key=True,
+        )
+
+
+class GeminiClient(OpenRouterClient):
+    """Native Google Gemini client via Google's OpenAI-compatible endpoint."""
+
+    provider_label = "Gemini"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        embed_model: str = "text-embedding-004",
+        base_url: str = GEMINI_BASE_URL,
+        temperature: float = 0.1,
+        timeout: float = 90.0,
+        max_http_retries: int = 3,
+        retry_base_delay: float = 5.0,
+    ) -> None:
+        super().__init__(
+            api_key=api_key,
+            model=model,
+            embed_model=embed_model,
+            base_url=base_url,
+            temperature=temperature,
+            timeout=timeout,
+            max_http_retries=max_http_retries,
+            retry_base_delay=retry_base_delay,
             require_api_key=True,
         )
 
@@ -320,6 +355,14 @@ def build_llm_client(
         return AnthropicClient(
             api_key=key,
             model=model,
+            base_url=base_url,
+            temperature=jc.temperature,
+        )
+    if provider == "gemini":
+        return GeminiClient(
+            api_key=key,
+            model=model,
+            embed_model=embed,
             base_url=base_url,
             temperature=jc.temperature,
         )
