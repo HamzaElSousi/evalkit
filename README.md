@@ -130,7 +130,7 @@ llm_judge: { provider: openai, model: gpt-4o-mini }
 llm_judge: { provider: anthropic, model: claude-3-5-haiku-latest }
 
 # Native Google Gemini (GEMINI_API_KEY)
-llm_judge: { provider: gemini, model: gemini-2.5-flash }
+llm_judge: { provider: gemini, model: gemini-3.5-flash-lite }
 
 # OpenRouter (OPENROUTER_API_KEY)
 llm_judge: { provider: openrouter, model: google/gemma-4-31b-it:free }

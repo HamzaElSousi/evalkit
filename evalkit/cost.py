@@ -30,6 +30,8 @@ _MODEL_PRICING: dict[str, tuple[float, float]] = {
     "openai/gpt-4.1": (2.00, 8.00),
     "gpt-4.1": (2.00, 8.00),
     # Google Gemini
+    "google/gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "google/gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.5-flash": (0.15, 0.60),
     "google/gemini-2.5-pro": (1.25, 10.00),
