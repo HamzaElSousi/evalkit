@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalkit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Systematic LLM testing in a YAML file — point it at any HTTP-served LLM app, run an LLM-as-judge + rule + red-team suite, get a self-contained HTML report. Bring your own model and provider."
 readme = "README.md"
 license = { file = "LICENSE" }

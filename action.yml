@@ -1,0 +1,73 @@
+name: "EvalKit — LLM Evaluation & Regression Gate"
+description: "Run an EvalKit YAML suite, enforce release-decision gates, and optionally compare against a baseline results.json."
+branding:
+  icon: "check-circle"
+  color: "green"
+
+inputs:
+  suite:
+    description: "Path to the EvalKit suite YAML file."
+    required: true
+  target:
+    description: "Optional target URL override."
+    required: false
+    default: ""
+  baseline:
+    description: "Optional path to a baseline results.json for regression comparison."
+    required: false
+    default: ""
+  out-dir:
+    description: "Directory for HTML report, results.json, and diff.md."
+    required: false
+    default: "evalkit-report"
+  python-version:
+    description: "Python version to install."
+    required: false
+    default: "3.12"
+  max-pass-rate-drop:
+    description: "Max tolerated pass-rate drop when comparing to baseline (0..1)."
+    required: false
+    default: "0.0"
+
+outputs:
+  report-html:
+    description: "Path to the generated self-contained HTML report."
+    value: ${{ inputs.out-dir }}/index.html
+  results-json:
+    description: "Path to the generated results.json."
+    value: ${{ inputs.out-dir }}/results.json
+  diff-markdown:
+    description: "Path to the Markdown regression diff (when baseline is provided)."
+    value: ${{ inputs.out-dir }}/diff.md
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install EvalKit
+      shell: bash
+      run: pip install --quiet "${{ github.action_path }}"
+
+    - name: Run EvalKit suite
+      shell: bash
+      run: |
+        ARGS=("run" "${{ inputs.suite }}" "--out" "${{ inputs.out-dir }}")
+        if [ -n "${{ inputs.target }}" ]; then
+          ARGS+=("--target" "${{ inputs.target }}")
+        fi
+        evalkit "${ARGS[@]}"
+
+    - name: Compare against baseline
+      if: ${{ inputs.baseline != '' }}
+      shell: bash
+      run: |
+        evalkit compare "${{ inputs.baseline }}" "${{ inputs.out-dir }}/results.json" \
+          --format markdown \
+          --max-pass-rate-drop "${{ inputs.max-pass-rate-drop }}" \
+          --out "${{ inputs.out-dir }}/diff.md"
+        if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+          cat "${{ inputs.out-dir }}/diff.md" >> "$GITHUB_STEP_SUMMARY"
+        fi

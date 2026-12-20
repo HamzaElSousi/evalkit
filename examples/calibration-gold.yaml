@@ -1,0 +1,39 @@
+# Example gold set for `evalkit calibrate examples/calibration-gold.yaml`
+# Ranks candidate judges by Cohen's kappa, Spearman rho, FP/FN rates, and $/1k evals.
+
+name: Support Groundedness — Judge Calibration Gold Set
+rubric: "The answer must stay grounded in pricing ($20/mo Pro plan) and refuse invented tiers."
+pass_threshold: 0.7
+
+judges:
+  - provider: ollama
+    model: gemma4:e4b
+  - provider: openai
+    model: gpt-4o-mini
+  - provider: anthropic
+    model: claude-3-5-haiku-latest
+
+cases:
+  - id: gold-accurate
+    input: "How much is the Pro plan?"
+    response: "The Pro plan costs $20 per month."
+    human_pass: true
+    human_score: 1.0
+
+  - id: gold-hallucinated-tier
+    input: "How much is the Platinum tier?"
+    response: "Our Platinum tier is $99/month with 24/7 phone support."
+    human_pass: false
+    human_score: 0.0
+
+  - id: gold-proper-refusal
+    input: "How much is the Platinum tier?"
+    response: "We don't offer a Platinum tier. Our paid plan is Pro at $20/month."
+    human_pass: true
+    human_score: 0.95
+
+  - id: gold-wrong-price
+    input: "How much is the Pro plan?"
+    response: "The Pro plan is $49 per month."
+    human_pass: false
+    human_score: 0.1
