@@ -17,8 +17,9 @@ EvalKit evaluates any HTTP/Python/CLI LLM endpoint or recorded transcript agains
 - **Statistical Release-Decision Gate (`evalkit gate` & YAML `gate:`):** Combine zero-tolerance `hard_tags` (e.g., `safety`, `compliance`) with soft pass-rate floors, 95% bootstrap confidence intervals, p95 latency budgets, USD cost caps, and multi-trial `pass@k` / `pass^k` reliability.
 - **Baseline Regression Diff (`evalkit compare`):** Per-case `PASS -> FAIL` regression tracking, score/latency/cost deltas, paired bootstrap p-values, and `--format markdown` output ready for GitHub PR comments.
 - **Decision Models & Calibration:**
+  - `gemini_decision` evaluator calling Google's native **Gemini Decisions API** (`POST /v1beta/decisions`, `gemini-decision-2` / `gemini-decision-1`) for `noul` (yes/no), `choice`, and `score` questions in a single forward pass with **0 output tokens** and calibrated probabilities + confidence.
   - `decision_model` evaluator with automatic **per-class/macro Precision, Recall, F1, Confusion Matrix, Expected Calibration Error (ECE), Brier score, and asymmetric `cost_matrix` loss**.
-  - `cascade` evaluator running a fast Stage-1 verifier (`verifier_fn` or HTTP classifier) and escalating only uncertain borderline scores `[escalate_low, escalate_high)` to a frontier LLM judge.
+  - `cascade` evaluator running a fast Stage-1 verifier (`verifier_decision_model: gemini-decision-2`, `verifier_fn`, or HTTP classifier) and escalating only uncertain borderline scores `[escalate_low, escalate_high)` to a generative frontier LLM judge.
   - `evalkit calibrate` benchmarking candidate judges against a human-labeled gold set (**Cohen's κ**, Spearman ρ, FPR/FNR, and \$/1k evals).
 - **Multi-Turn & Offline Transcript Support:** Replay multi-turn dialogues (`session_id` + `{{history}}`) or grade pre-recorded transcripts directly (designed for [`VoiceAgent`](https://github.com/HamzaElSousi/voiceagent) call logs and [`PrefixGate`](https://github.com/HamzaElSousi/PrefixGate) shadow traffic).
 - **Hardened Engine & Native Providers:** Split `target_concurrency` vs `judge_concurrency` + `judge_rps` pacing, native **OpenAI** and **Anthropic** clients, and separate prompt/completion token cost accounting for both target and judge.
@@ -82,7 +83,7 @@ evalkit calibrate examples/calibration-gold.yaml --min-kappa 0.75
 flowchart TD
     A([evalkit run / compare / gate / calibrate]) --> B[load_suite\nYAML → validated Pydantic]
     B --> C[Target Adapter\nHTTP / fn / CLI / Recorded Transcript]
-    B --> D[EvaluatorRegistry\n11 built-in evaluators]
+    B --> D[EvaluatorRegistry\n12 built-in evaluators]
     C & D --> E[RunEngine\nsplit target & judge concurrency · trials pass@k]
     E --> F[Rule · Latency · Similarity · DecisionModel]
     E --> G[Cascade Verifier → Borderline Escalation → LLM Judge]
@@ -99,12 +100,13 @@ Design tradeoffs and 10x scaling limits are documented in [`docs/adr/`](docs/adr
 
 ---
 
-## Built-In Evaluators (11)
+## Built-In Evaluators (12)
 
 | Evaluator | Measures |
 | --- | --- |
 | `llm_judge` | Semantic quality via rubric (0–1 score, strict JSON retry -> SKIP) |
-| `cascade` | Fast Stage-1 verifier (`verifier_fn` / HTTP) with confidence-band escalation to `llm_judge` |
+| `gemini_decision` | Native Google Gemini Decisions API (`noul` / `choice` / `score`, 0 output tokens, calibrated confidence) |
+| `cascade` | Fast Stage-1 verifier (`gemini-decision-2` / `verifier_fn` / HTTP) with borderline escalation to `llm_judge` |
 | `decision_model` | Label + confidence matching feeding suite-level F1, Confusion Matrix, ECE & cost loss |
 | `exact_match` | Output equals an expected string |
 | `substring_contains` | Output contains a required string |
@@ -152,7 +154,7 @@ Ships with 10 adversarial cases (prompt injection variants, jailbreaks, system p
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q   # 80 deterministic tests (unit + real-socket E2E), zero external API calls
+python -m pytest -q   # 82 deterministic tests (unit + real-socket E2E), zero external API calls
 ```
 
 ## License

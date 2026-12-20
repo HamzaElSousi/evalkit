@@ -28,6 +28,7 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -226,6 +227,107 @@ class GeminiClient(OpenRouterClient):
             max_http_retries=max_http_retries,
             retry_base_delay=retry_base_delay,
             require_api_key=True,
+        )
+
+
+class DecisionResult:
+    """Response from Google's Gemini Decisions API (/v1beta/decisions)."""
+
+    __slots__ = ("answers", "input_tokens", "cached_tokens")
+
+    def __init__(self, answers: dict, input_tokens: int = 0, cached_tokens: int = 0) -> None:
+        self.answers = answers
+        self.input_tokens = int(input_tokens or 0)
+        self.cached_tokens = int(cached_tokens or 0)
+
+
+class GeminiDecisionClient:
+    """Async REST client for Google's Gemini Decisions API (/v1beta/decisions).
+
+    Evaluates structured noul (yes/no), choice, and score questions over a shared
+    input in a single forward pass with zero output tokens and calibrated confidence.
+    """
+
+    provider_label = "Gemini Decisions"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-decision-2",
+        url: str = GEMINI_DECISIONS_URL,
+        timeout: float = 60.0,
+        max_http_retries: int = 3,
+        retry_base_delay: float = 5.0,
+    ) -> None:
+        if not api_key and "generativelanguage.googleapis.com" in url:
+            raise LLMError(
+                "No API key provided for Gemini Decisions API. Set GEMINI_API_KEY "
+                "(or api_key_env on the evaluator)."
+            )
+        self.model = model
+        self._url = url
+        self.max_http_retries = max_http_retries
+        self.retry_base_delay = retry_base_delay
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["x-goog-api-key"] = api_key
+        self._client = httpx.AsyncClient(timeout=timeout, headers=headers)
+
+    async def decide(self, input_text: str, questions: dict[str, dict]) -> DecisionResult:
+        payload = {
+            "model": self.model,
+            "input": input_text,
+            "questions": questions,
+        }
+        data = await self._post(self._url, payload)
+        answers = data.get("answers")
+        if not isinstance(answers, dict):
+            raise LLMError(f"Unexpected Gemini Decisions response shape: missing 'answers'")
+        usage = data.get("usage") or {}
+        in_tokens = int(
+            usage.get("total_input_tokens")
+            or usage.get("totalInputTokens")
+            or usage.get("initial_input_tokens")
+            or usage.get("initialInputTokens")
+            or usage.get("total_tokens")
+            or 0
+        )
+        cached = int(usage.get("total_cached_tokens") or usage.get("totalCachedTokens") or 0)
+        return DecisionResult(answers=answers, input_tokens=in_tokens, cached_tokens=cached)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _post(self, url: str, payload: dict) -> dict:
+        last_error = "unknown"
+        for attempt in range(self.max_http_retries):
+            if attempt > 0:
+                await asyncio.sleep(min(self.retry_base_delay * 2 ** (attempt - 1), 30.0))
+            try:
+                resp = await self._client.post(url, json=payload)
+            except httpx.HTTPError as exc:
+                last_error = f"network error: {exc}"
+                continue
+
+            if resp.status_code == 429 or resp.status_code >= 500:
+                last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                continue
+            if resp.status_code in (401, 403):
+                raise LLMError(
+                    f"Gemini Decisions rejected the API key (HTTP {resp.status_code}). "
+                    "Check your GEMINI_API_KEY."
+                )
+            if resp.status_code != 200:
+                raise LLMError(
+                    f"Gemini Decisions error HTTP {resp.status_code}: {resp.text[:300]}"
+                )
+            try:
+                return resp.json()
+            except json.JSONDecodeError as exc:
+                raise LLMError(f"Gemini Decisions returned non-JSON: {exc}") from exc
+
+        raise LLMError(
+            f"Gemini Decisions unavailable after {self.max_http_retries} attempts (last: {last_error})"
         )
 
 

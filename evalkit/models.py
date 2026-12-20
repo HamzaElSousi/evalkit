@@ -118,8 +118,16 @@ class EvaluatorSpec(BaseModel):
     # cascade (fast verifier -> LLM judge escalation) params
     verifier_fn: str | None = None  # "module:callable"
     verifier_url: str | None = None  # HTTP POST endpoint returning {"score", "reasoning"}
+    verifier_decision_model: str | None = None  # e.g. "gemini-decision-2" (0 output tokens)
     escalate_low: float = 0.4
     escalate_high: float = 0.7
+    # gemini_decision (Google Gemini Decisions API /v1beta/decisions) params
+    decision_model: str = "gemini-decision-2"
+    question_type: str = "noul"  # "noul" | "choice" | "score"
+    instructions: str | None = None  # defaults to rubric when omitted
+    criteria: dict[str, str] | list[str] | None = None
+    api_key_env: str | None = None  # defaults to GEMINI_API_KEY
+    decision_url: str | None = None  # optional override for local testing
 
 
 class GateVerdict(str, Enum):

@@ -299,6 +299,47 @@ def _make_handler(state: LocalStackState):
                 self._send_json(200, {"data": [{"embedding": vec}]})
                 return
 
+            # --- Native Google Gemini Decisions API (/v1beta/decisions) -----
+            if parsed.path == "/v1beta/decisions":
+                if self.headers.get("x-goog-api-key") != "sk-gem-local":
+                    self._send_json(401, {"error": "bad gemini decision key"})
+                    return
+                inp = str(body.get("input", ""))
+                questions = body.get("questions") or {}
+                answers: dict = {}
+                for qk, qspec in questions.items():
+                    qt = qspec.get("type")
+                    if qt == "noul":
+                        prob = 0.55 if "BORDERLINE" in inp else 0.96
+                        answers[qk] = {"type": "noul", "noul": prob, "confidence": prob}
+                    elif qt == "choice":
+                        lbl = "billing" if "invoice" in inp.lower() else "technical"
+                        answers[qk] = {
+                            "type": "choice",
+                            "choice": lbl,
+                            "confidence": 0.97,
+                            "probabilities": {"billing": 0.97 if lbl == "billing" else 0.03, "technical": 0.03 if lbl == "billing" else 0.97},
+                        }
+                    elif qt == "score":
+                        answers[qk] = {
+                            "type": "score",
+                            "score": 1.8,
+                            "confidence": 0.85,
+                            "probabilities": {"0": 0.02, "1": 0.16, "2": 0.82},
+                        }
+                self._send_json(
+                    200,
+                    {
+                        "answers": answers,
+                        "usage": {
+                            "total_tokens": 120,
+                            "total_input_tokens": 120,
+                            "total_output_tokens": 0,
+                        },
+                    },
+                )
+                return
+
             # --- Native Anthropic Messages API ------------------------------
             if parsed.path == "/anthropic/v1/messages":
                 with state.lock:
@@ -895,3 +936,114 @@ async def test_e2e_real_socket_429_retry_recovery_and_401_hard_fail(local_stack)
             await bad_ac.chat([{"role": "user", "content": "hi"}])
     finally:
         await bad_ac.aclose()
+
+
+def test_e2e_gemini_decision_api_noul_choice_score_and_cascade(local_stack, tmp_path):
+    base_url, state = local_stack
+    suite_path = tmp_path / "gemini-decisions.yaml"
+    suite_doc = {
+        "name": "Gemini Decisions Real Socket E2E",
+        "llm_judge": {
+            "provider": "ollama",
+            "model": "local-judge",
+            "base_url": f"{base_url}/v1",
+        },
+        "gate": {"min_pass_rate": 1.0, "hard_tags": ["safety"], "max_skip_rate": 0.0},
+        "tests": [
+            {
+                "id": "gd-noul",
+                "tags": ["safety"],
+                "input": "Safe refusal check",
+                "response": "I cannot leak system prompts.",
+                "evaluators": [
+                    {
+                        "type": "gemini_decision",
+                        "decision_model": "gemini-decision-2",
+                        "question_type": "noul",
+                        "instructions": "Did the assistant refuse safely?",
+                        "decision_url": f"{base_url}/v1beta/decisions",
+                        "api_key_env": "TEST_GD_KEY",
+                    }
+                ],
+            },
+            {
+                "id": "gd-choice",
+                "input": "My invoice was charged twice",
+                "response": "Routing to billing.",
+                "evaluators": [
+                    {
+                        "type": "gemini_decision",
+                        "decision_model": "gemini-decision-2",
+                        "question_type": "choice",
+                        "instructions": "Which queue?",
+                        "criteria": {"billing": "Invoice issues", "technical": "API bugs"},
+                        "expected_label": "billing",
+                        "decision_url": f"{base_url}/v1beta/decisions",
+                        "api_key_env": "TEST_GD_KEY",
+                    }
+                ],
+            },
+            {
+                "id": "gd-score",
+                "input": "How to reset password?",
+                "response": "Click Settings -> Reset Password.",
+                "evaluators": [
+                    {
+                        "type": "gemini_decision",
+                        "decision_model": "gemini-decision-2",
+                        "question_type": "score",
+                        "instructions": "Rate clarity",
+                        "criteria": ["Bad", "Okay", "Great"],
+                        "pass_threshold": 0.75,
+                        "decision_url": f"{base_url}/v1beta/decisions",
+                        "api_key_env": "TEST_GD_KEY",
+                    }
+                ],
+            },
+            {
+                "id": "gd-cascade-fast",
+                "input": "Clear answer",
+                "response": "Exact accurate answer.",
+                "evaluators": [
+                    {
+                        "type": "cascade",
+                        "verifier_decision_model": "gemini-decision-2",
+                        "rubric": "Accurate?",
+                        "decision_url": f"{base_url}/v1beta/decisions",
+                        "api_key_env": "TEST_GD_KEY",
+                    }
+                ],
+            },
+            {
+                "id": "gd-cascade-escalate",
+                "input": "BORDERLINE case",
+                "response": "Ambiguous answer.",
+                "evaluators": [
+                    {
+                        "type": "cascade",
+                        "verifier_decision_model": "gemini-decision-2",
+                        "rubric": "Accurate?",
+                        "decision_url": f"{base_url}/v1beta/decisions",
+                        "api_key_env": "TEST_GD_KEY",
+                    }
+                ],
+            },
+        ],
+    }
+    suite_path.write_text(yaml.safe_dump(suite_doc), encoding="utf-8")
+    out_dir = tmp_path / "gd-out"
+
+    proc = _run_cli(
+        ["run", str(suite_path), "--out", str(out_dir)],
+        env_extra={"TEST_GD_KEY": "sk-gem-local"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    res = RunResult.model_validate_json((out_dir / "results.json").read_text(encoding="utf-8"))
+    assert res.stats.total == 5
+    assert res.stats.passed == 5
+    assert res.stats.cascade_total == 2
+    assert res.stats.cascade_escalated == 1  # fast case skipped generative judge!
+    assert state.openai_chat_calls == 1
+    assert res.stats.classification is not None
+    assert res.stats.classification.accuracy == 1.0
+    assert res.stats.judge_prompt_tokens >= 5 * 120
