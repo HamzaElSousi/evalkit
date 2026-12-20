@@ -141,6 +141,7 @@ class GatePolicy(BaseModel):
     max_latency_p95_ms: float | None = None
     max_cost_usd: float | None = None
     max_error_rate: float = 0.0
+    max_skip_rate: float = 0.10  # block release if too many evaluator checks SKIP (e.g. judge outage)
 
 
 class GateCheck(BaseModel):
@@ -329,6 +330,9 @@ class RunStats(BaseModel):
     cascade_total: int = 0
     cascade_escalated: int = 0
     cascade_escalation_rate: float | None = None
+    total_evaluators: int = 0
+    skipped_evaluators: int = 0
+    skip_rate: float = 0.0
     classification: ClassificationMetrics | None = None
 
 

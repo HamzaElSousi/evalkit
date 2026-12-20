@@ -434,6 +434,11 @@ def _aggregate(
     cascade_escalated = sum(1 for r in cascade_evals if r.metadata.get("escalated") is True)
     cascade_rate = (cascade_escalated / cascade_total) if cascade_total else None
 
+    # Skip tracking (surfaces judge outages / billing errors instead of silent passes)
+    total_evaluators = len(all_evals)
+    skipped_evaluators = sum(1 for r in all_evals if r.status is EvalStatus.SKIP)
+    skip_rate = (skipped_evaluators / total_evaluators) if total_evaluators else 0.0
+
     # Decision-model classification & calibration stats
     cls_records: list[tuple[str, str, float | None]] = []
     for r in all_evals:
@@ -468,5 +473,8 @@ def _aggregate(
         cascade_total=cascade_total,
         cascade_escalated=cascade_escalated,
         cascade_escalation_rate=cascade_rate,
+        total_evaluators=total_evaluators,
+        skipped_evaluators=skipped_evaluators,
+        skip_rate=skip_rate,
         classification=classification,
     )

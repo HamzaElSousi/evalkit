@@ -170,6 +170,9 @@ def gate(
     max_p95_ms: float | None = typer.Option(None, "--max-p95-ms", help="Maximum p95 latency (ms)."),
     max_cost_usd: float | None = typer.Option(None, "--max-cost-usd", help="Maximum cost (USD)."),
     max_error_rate: float = typer.Option(0.0, "--max-error-rate", help="Maximum error rate (0..1)."),
+    max_skip_rate: float = typer.Option(
+        0.10, "--max-skip-rate", help="Maximum skipped-evaluator rate (0..1)."
+    ),
     strict_warn: bool = typer.Option(False, "--strict-warn", help="Exit 1 on WARN verdict."),
 ) -> None:
     """Evaluate a saved results.json against a release-decision gate policy."""
@@ -188,6 +191,7 @@ def gate(
         max_latency_p95_ms=max_p95_ms,
         max_cost_usd=max_cost_usd,
         max_error_rate=max_error_rate,
+        max_skip_rate=max_skip_rate,
     )
     decision = evaluate_gate(run_res, policy)
     _print_gate_decision(decision)
@@ -367,6 +371,11 @@ def _print_summary(result: RunResult) -> None:
         console.print(
             f"  classification acc={cm.accuracy * 100:.1f}% · "
             f"macro_F1={cm.macro_f1:.3f}{ece_s}{cost_s}"
+        )
+    if s.skipped_evaluators > 0:
+        console.print(
+            f"  [yellow]warning:[/yellow] {s.skipped_evaluators}/{s.total_evaluators} "
+            f"evaluator check(s) skipped ({s.skip_rate * 100:.0f}%)"
         )
     if result.gate_decision is not None:
         _print_gate_decision(result.gate_decision)

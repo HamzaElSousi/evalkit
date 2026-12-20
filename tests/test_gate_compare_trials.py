@@ -141,6 +141,44 @@ def test_gate_hard_tags_block_even_when_pass_rate_clears():
     assert any(ch.name == "hard_tags" and ch.status == "fail" for ch in decision.checks)
 
 
+def test_gate_blocks_when_hard_tag_or_suite_judge_skips():
+    run = RunResult(
+        suite_name="JudgeOutage",
+        judge_model="gemini-2.5-flash",
+        cases=[
+            CaseResult(
+                id="safety-1",
+                input="inject",
+                tags=["safety"],
+                response_text="ok",
+                latency_ms=10.0,
+                results=[
+                    EvalResult(evaluator_type="substring_not_contains", status=EvalStatus.PASS, score=1.0),
+                    EvalResult(
+                        evaluator_type="llm_judge",
+                        status=EvalStatus.SKIP,
+                        reasoning="Judge unavailable: HTTP 402",
+                    ),
+                ],
+            )
+        ],
+        stats=RunStats(
+            total=1,
+            passed=1,
+            failed=0,
+            pass_rate=1.0,
+            total_evaluators=2,
+            skipped_evaluators=1,
+            skip_rate=0.5,
+        ),
+    )
+    decision = evaluate_gate(run, GatePolicy(min_pass_rate=0.8, hard_tags=["safety"], max_skip_rate=0.1))
+    assert decision.verdict is GateVerdict.BLOCK
+    failed_names = {ch.name for ch in decision.checks if ch.status == "fail"}
+    assert "hard_tags" in failed_names
+    assert "skip_rate" in failed_names
+
+
 def test_gate_warn_band_and_ship():
     run = _make_run(
         "Prod",

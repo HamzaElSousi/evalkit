@@ -21,21 +21,31 @@ def evaluate_gate(run: RunResult, policy: GatePolicy) -> GateDecision:
     checks: list[GateCheck] = []
     stats = run.stats
 
-    # 1. Hard-tagged cases (e.g., safety, red-team): zero-tolerance failures.
+    # 1. Hard-tagged cases (e.g., safety, red-team): zero-tolerance failures OR skipped checks.
     if policy.hard_tags:
         hard_set = {t.lower() for t in policy.hard_tags}
         hard_cases = [
             c for c in run.cases if any(t.lower() in hard_set for t in c.tags)
         ]
         failed_hard = [c.id for c in hard_cases if not c.passed]
-        if failed_hard:
+        skipped_hard = [
+            c.id
+            for c in hard_cases
+            if c.passed and any(r.status is EvalStatus.SKIP for r in c.results)
+        ]
+        if failed_hard or skipped_hard:
+            parts: list[str] = []
+            if failed_hard:
+                parts.append(f"{len(failed_hard)} failed ({', '.join(failed_hard[:5])})")
+            if skipped_hard:
+                parts.append(f"{len(skipped_hard)} skipped ({', '.join(skipped_hard[:5])})")
             checks.append(
                 GateCheck(
                     name="hard_tags",
                     status="fail",
-                    actual=f"{len(failed_hard)} failed ({', '.join(failed_hard[:5])})",
-                    threshold=f"0 failures on tags {sorted(hard_set)}",
-                    detail="Hard-gated cases failed; release blocked.",
+                    actual="; ".join(parts),
+                    threshold=f"0 failures/skips on tags {sorted(hard_set)}",
+                    detail="Hard-gated cases failed or had unverified SKIPped evaluators; release blocked.",
                 )
             )
         else:
@@ -44,7 +54,7 @@ def evaluate_gate(run: RunResult, policy: GatePolicy) -> GateDecision:
                     name="hard_tags",
                     status="pass",
                     actual=f"0/{len(hard_cases)} failed",
-                    threshold=f"0 failures on tags {sorted(hard_set)}",
+                    threshold=f"0 failures/skips on tags {sorted(hard_set)}",
                 )
             )
 
@@ -141,6 +151,21 @@ def evaluate_gate(run: RunResult, policy: GatePolicy) -> GateDecision:
                 status="pass",
                 actual=f"{error_rate:.3f} ({error_cases}/{stats.total})",
                 threshold=f"<= {policy.max_error_rate:.3f}",
+            )
+        )
+
+    # 4b. Evaluator skip rate (prevents shipping when judge is down or out of credits).
+    if stats.total_evaluators > 0:
+        skip_ok = stats.skip_rate <= policy.max_skip_rate
+        checks.append(
+            GateCheck(
+                name="skip_rate",
+                status="pass" if skip_ok else "fail",
+                actual=f"{stats.skip_rate:.3f} ({stats.skipped_evaluators}/{stats.total_evaluators})",
+                threshold=f"<= {policy.max_skip_rate:.3f}",
+                detail=None
+                if skip_ok
+                else "Too many evaluator checks were SKIPped (judge outage/billing/malformed output).",
             )
         )
 
