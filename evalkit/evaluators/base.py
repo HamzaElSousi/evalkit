@@ -42,6 +42,8 @@ class Evaluator:
         score: float | None = None,
         reasoning: str | None = None,
         judge_tokens: int = 0,
+        judge_prompt_tokens: int = 0,
+        judge_completion_tokens: int = 0,
     ) -> EvalResult:
         return EvalResult(
             evaluator_type=self.type,
@@ -50,6 +52,8 @@ class Evaluator:
             score=score,
             reasoning=reasoning,
             judge_tokens=judge_tokens,
+            judge_prompt_tokens=judge_prompt_tokens,
+            judge_completion_tokens=judge_completion_tokens,
         )
 
     def _verdict(self, ok: bool, reasoning: str | None = None) -> EvalResult:

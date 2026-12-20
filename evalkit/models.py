@@ -37,6 +37,8 @@ class TargetConfig(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     response_path: str | None = None  # dotted path into JSON, e.g. "answer" or "data.text"
     timeout: float = 30.0
+    # optional metadata for target cost accounting
+    model: str | None = None
     # fn
     function: str | None = None  # "module:callable"
     # cli
@@ -46,24 +48,41 @@ class TargetConfig(BaseModel):
 class JudgeConfig(BaseModel):
     """LLM-as-judge provider settings. Defaults to OpenRouter with a free model.
 
-    provider=ollama (or any base_url) points the judge at a local/alternate
-    OpenAI-compatible server. base_url overrides the provider's default URL.
+    Supports provider=openrouter, ollama, openai, or anthropic. base_url
+    overrides the provider's default URL.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str = "openrouter"
     model: str = "google/gemma-4-31b-it:free"
-    api_key_env: str = "OPENROUTER_API_KEY"
+    api_key_env: str | None = None  # derived from provider when omitted
     base_url: str | None = None  # default derived from provider when omitted
     embed_model: str = "text-embedding-3-small"  # used by semantic_similarity
     temperature: float = 0.1
 
+    def resolved_api_key_env(self) -> str:
+        if self.api_key_env is not None:
+            return self.api_key_env
+        p = self.provider.lower()
+        if p == "openai":
+            return "OPENAI_API_KEY"
+        if p == "anthropic":
+            return "ANTHROPIC_API_KEY"
+        if p == "ollama":
+            return ""
+        return "OPENROUTER_API_KEY"
+
     def resolved_base_url(self) -> str:
         if self.base_url:
             return self.base_url
-        if self.provider == "ollama":
+        p = self.provider.lower()
+        if p == "ollama":
             return "http://localhost:11434/v1"
+        if p == "openai":
+            return "https://api.openai.com/v1"
+        if p == "anthropic":
+            return "https://api.anthropic.com/v1"
         return "https://openrouter.ai/api/v1"
 
 
@@ -103,7 +122,10 @@ class Suite(BaseModel):
     name: str
     target: TargetConfig | None = None  # may be supplied/overridden via CLI --target
     llm_judge: JudgeConfig = Field(default_factory=JudgeConfig)
-    concurrency: int = 5  # max test cases in flight at once
+    concurrency: int = 5  # default max test cases in flight at once
+    target_concurrency: int | None = None  # overrides concurrency for target calls
+    judge_concurrency: int | None = None  # bounds in-flight judge/embedding calls
+    judge_rps: float | None = None  # optional max judge requests per second
     tests: list[TestCase] = Field(min_length=1)
 
 
@@ -125,7 +147,9 @@ class EvalResult(BaseModel):
     status: EvalStatus
     score: float | None = None  # 0..1 where meaningful
     reasoning: str | None = None  # judge reasoning or rule detail
-    judge_tokens: int = 0  # prompt+completion tokens spent (llm_judge only)
+    judge_tokens: int = 0  # prompt+completion tokens spent (llm_judge / cascade)
+    judge_prompt_tokens: int = 0
+    judge_completion_tokens: int = 0
 
     @property
     def passed(self) -> bool:
@@ -140,6 +164,10 @@ class CaseResult(BaseModel):
     response_text: str | None = None
     latency_ms: float | None = None
     target_error: str | None = None
+    target_prompt_tokens: int = 0
+    target_completion_tokens: int = 0
+    target_tokens: int = 0
+    target_cost_usd: float = 0.0
     results: list[EvalResult] = Field(default_factory=list)
 
     @property
@@ -161,6 +189,11 @@ class RunStats(BaseModel):
     latency_p95: float | None = None
     latency_max: float | None = None
     judge_tokens: int = 0
+    judge_prompt_tokens: int = 0
+    judge_completion_tokens: int = 0
+    judge_cost_usd: float = 0.0
+    target_tokens: int = 0
+    target_cost_usd: float = 0.0
     cost_usd: float = 0.0
 
 

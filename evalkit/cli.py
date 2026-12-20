@@ -12,7 +12,7 @@ from rich.console import Console
 
 from evalkit.builtin_suites import builtin_names, resolve_builtin
 from evalkit.evaluators.registry import default_registry
-from evalkit.llm_client import OpenRouterClient
+from evalkit.llm_client import build_llm_client
 from evalkit.loader import load_suite
 from evalkit.models import ConfigError, RunResult, Suite
 from evalkit.report import write_report
@@ -115,20 +115,13 @@ def _needs_judge(suite_obj: Suite) -> bool:
     )
 
 
-def _build_judge(suite_obj: Suite) -> OpenRouterClient | None:
+def _build_judge(suite_obj: Suite):
     if not _needs_judge(suite_obj):
         return None
     jc = suite_obj.llm_judge
-    api_key = os.environ.get(jc.api_key_env, "")
     model = os.environ.get("EVALKIT_JUDGE_MODEL", jc.model)
     embed = os.environ.get("EVALKIT_EMBED_MODEL", jc.embed_model)
-    return OpenRouterClient(
-        api_key=api_key,
-        model=model,
-        embed_model=embed,
-        base_url=jc.resolved_base_url(),
-        temperature=jc.temperature,
-    )
+    return build_llm_client(jc, model_override=model, embed_override=embed)
 
 
 async def _run_async(suite_obj: Suite) -> RunResult:

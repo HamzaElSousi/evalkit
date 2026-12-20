@@ -83,6 +83,8 @@ class LLMJudgeEvaluator(Evaluator):
         ]
 
         tokens = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         last_error = "unknown error"
         for attempt in range(1 + MAX_JSON_RETRIES):
             try:
@@ -90,9 +92,15 @@ class LLMJudgeEvaluator(Evaluator):
             except LLMError as exc:
                 # HTTP-level failure (already retried inside the client) — SKIP.
                 return self._result(
-                    EvalStatus.SKIP, reasoning=f"Judge unavailable: {exc}", judge_tokens=tokens
+                    EvalStatus.SKIP,
+                    reasoning=f"Judge unavailable: {exc}",
+                    judge_tokens=tokens,
+                    judge_prompt_tokens=prompt_tokens,
+                    judge_completion_tokens=completion_tokens,
                 )
             tokens += chat.total_tokens
+            prompt_tokens += getattr(chat, "prompt_tokens", 0)
+            completion_tokens += getattr(chat, "completion_tokens", 0)
             try:
                 obj = extract_json_object(chat.content)
                 score = _coerce_score(obj)
@@ -115,10 +123,14 @@ class LLMJudgeEvaluator(Evaluator):
                 score=score,
                 reasoning=reasoning,
                 judge_tokens=tokens,
+                judge_prompt_tokens=prompt_tokens,
+                judge_completion_tokens=completion_tokens,
             )
 
         return self._result(
             EvalStatus.SKIP,
             reasoning=f"Judge returned malformed JSON after {1 + MAX_JSON_RETRIES} attempts ({last_error}).",
             judge_tokens=tokens,
+            judge_prompt_tokens=prompt_tokens,
+            judge_completion_tokens=completion_tokens,
         )
