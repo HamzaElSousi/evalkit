@@ -14,6 +14,7 @@ import time
 from typing import Callable
 
 from evalkit.cost import estimate_cost
+from evalkit.decision_metrics import compute_classification_metrics
 from evalkit.evaluators.base import EvalContext
 from evalkit.evaluators.registry import EvaluatorRegistry, default_registry
 from evalkit.gate import evaluate_gate
@@ -141,6 +142,7 @@ class RunEngine:
             self.suite.llm_judge.model,
             target_model=target_model,
             trials=self.suite.trials,
+            cost_matrix=self.suite.cost_matrix,
         )
         run_result = RunResult(
             suite_name=self.suite.name,
@@ -293,6 +295,7 @@ def _aggregate(
     judge_model: str,
     target_model: str | None = None,
     trials: int = 1,
+    cost_matrix: dict[str, dict[str, float]] | None = None,
 ) -> RunStats:
     total = len(cases)
     passed = sum(1 for c in cases if c.passed)
@@ -333,6 +336,22 @@ def _aggregate(
         pass_at_k_rate = sum(c.pass_at_k or 0.0 for c in cases) / total
         pass_all_k_rate = sum(c.pass_all_k or 0.0 for c in cases) / total
 
+    # Cascade escalation stats
+    cascade_evals = [r for r in all_evals if r.evaluator_type == "cascade"]
+    cascade_total = len(cascade_evals)
+    cascade_escalated = sum(1 for r in cascade_evals if r.metadata.get("escalated") is True)
+    cascade_rate = (cascade_escalated / cascade_total) if cascade_total else None
+
+    # Decision-model classification & calibration stats
+    cls_records: list[tuple[str, str, float | None]] = []
+    for r in all_evals:
+        exp = r.metadata.get("expected_label")
+        pred = r.metadata.get("predicted_label")
+        if exp is not None and pred is not None:
+            conf = r.metadata.get("confidence")
+            cls_records.append((str(exp), str(pred), float(conf) if conf is not None else None))
+    classification = compute_classification_metrics(cls_records, cost_matrix=cost_matrix)
+
     return RunStats(
         total=total,
         passed=passed,
@@ -354,4 +373,8 @@ def _aggregate(
         target_tokens=target_tokens,
         target_cost_usd=target_cost,
         cost_usd=judge_cost + target_cost,
+        cascade_total=cascade_total,
+        cascade_escalated=cascade_escalated,
+        cascade_escalation_rate=cascade_rate,
+        classification=classification,
     )

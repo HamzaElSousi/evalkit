@@ -44,6 +44,7 @@ class Evaluator:
         judge_tokens: int = 0,
         judge_prompt_tokens: int = 0,
         judge_completion_tokens: int = 0,
+        metadata: dict | None = None,
     ) -> EvalResult:
         return EvalResult(
             evaluator_type=self.type,
@@ -54,6 +55,7 @@ class Evaluator:
             judge_tokens=judge_tokens,
             judge_prompt_tokens=judge_prompt_tokens,
             judge_completion_tokens=judge_completion_tokens,
+            metadata=metadata or {},
         )
 
     def _verdict(self, ok: bool, reasoning: str | None = None) -> EvalResult:

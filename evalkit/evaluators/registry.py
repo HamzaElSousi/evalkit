@@ -8,6 +8,7 @@ forking — the plugin interface is just the Evaluator base class.
 from __future__ import annotations
 
 from evalkit.evaluators.base import Evaluator
+from evalkit.evaluators.decision import CascadeEvaluator, DecisionModelEvaluator
 from evalkit.evaluators.latency import LatencyEvaluator
 from evalkit.evaluators.llm_judge import LLMJudgeEvaluator
 from evalkit.evaluators.rules import (
@@ -31,6 +32,8 @@ _BUILTINS = [
     JsonSchemaEvaluator,
     LatencyEvaluator,
     SemanticSimilarityEvaluator,
+    DecisionModelEvaluator,
+    CascadeEvaluator,
 ]
 
 

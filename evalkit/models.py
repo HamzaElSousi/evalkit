@@ -105,7 +105,17 @@ class EvaluatorSpec(BaseModel):
     max_ms: float | None = None  # latency
     reference: str | None = None  # semantic_similarity
     json_schema_def: dict | None = Field(default=None, alias="schema")  # json_schema
-    case_sensitive: bool = True  # substring / exact match
+    case_sensitive: bool = True  # substring / exact match / decision_model
+    # decision_model params
+    expected_label: str | None = None
+    label_path: str | None = None
+    confidence_path: str | None = None
+    min_confidence: float | None = None
+    # cascade (fast verifier -> LLM judge escalation) params
+    verifier_fn: str | None = None  # "module:callable"
+    verifier_url: str | None = None  # HTTP POST endpoint returning {"score", "reasoning"}
+    escalate_low: float = 0.4
+    escalate_high: float = 0.7
 
 
 class GateVerdict(str, Enum):
@@ -164,6 +174,7 @@ class Suite(BaseModel):
     trials: int = Field(default=1, ge=1)  # repeated trials per case for pass@k / pass^k
     min_trial_pass_rate: float = Field(default=1.0, ge=0.0, le=1.0)
     gate: GatePolicy | None = None
+    cost_matrix: dict[str, dict[str, float]] | None = None  # expected -> predicted -> cost
     tests: list[TestCase] = Field(min_length=1)
 
 
@@ -188,6 +199,7 @@ class EvalResult(BaseModel):
     judge_tokens: int = 0  # prompt+completion tokens spent (llm_judge / cascade)
     judge_prompt_tokens: int = 0
     judge_completion_tokens: int = 0
+    metadata: dict = Field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -239,6 +251,29 @@ class CaseResult(BaseModel):
         return all(r.status in (EvalStatus.PASS, EvalStatus.SKIP) for r in self.results)
 
 
+class ClassMetrics(BaseModel):
+    precision: float
+    recall: float
+    f1: float
+    support: int
+
+
+class ClassificationMetrics(BaseModel):
+    """Aggregated decision-model / classifier performance & calibration."""
+
+    total: int
+    accuracy: float
+    macro_precision: float
+    macro_recall: float
+    macro_f1: float
+    ece: float | None = None
+    brier_score: float | None = None
+    total_misclassification_cost: float | None = None
+    mean_misclassification_cost: float | None = None
+    per_class: dict[str, ClassMetrics] = Field(default_factory=dict)
+    confusion_matrix: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
 class RunStats(BaseModel):
     total: int = 0
     passed: int = 0
@@ -260,6 +295,10 @@ class RunStats(BaseModel):
     target_tokens: int = 0
     target_cost_usd: float = 0.0
     cost_usd: float = 0.0
+    cascade_total: int = 0
+    cascade_escalated: int = 0
+    cascade_escalation_rate: float | None = None
+    classification: ClassificationMetrics | None = None
 
 
 class RunResult(BaseModel):

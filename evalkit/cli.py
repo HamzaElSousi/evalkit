@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from rich.console import Console
 
 from evalkit.builtin_suites import builtin_names, resolve_builtin
+from evalkit.calibrate import calibrate_judges, load_calibration_suite
 from evalkit.compare import compare_runs, load_run_result, render_comparison_markdown
 from evalkit.evaluators.registry import default_registry
 from evalkit.gate import evaluate_gate
@@ -30,8 +31,8 @@ def _main() -> None:
     """EvalKit — point it at an LLM app and run a YAML test suite."""
     # Presence of a callback keeps `run` as an explicit subcommand.
 
-# Evaluators that need an LLM client (judge / embeddings).
-_NEEDS_JUDGE = {"llm_judge", "semantic_similarity"}
+# Evaluators that need an LLM client (judge / embeddings / cascade escalation).
+_NEEDS_JUDGE = {"llm_judge", "semantic_similarity", "cascade"}
 
 
 @app.command()
@@ -191,6 +192,43 @@ def gate(
     raise typer.Exit(code=0)
 
 
+@app.command()
+def calibrate(
+    gold_path: str = typer.Argument(..., help="Path to a calibration YAML gold dataset."),
+    out: str | None = typer.Option(None, "--out", help="Optional path to save calibration JSON."),
+    min_kappa: float | None = typer.Option(
+        None, "--min-kappa", help="Exit 1 if the top-ranked judge has Cohen's kappa below this floor."
+    ),
+) -> None:
+    """Benchmark candidate LLM judges against a human-labeled gold set (Cohen's kappa, cost/1k)."""
+    load_dotenv()
+    try:
+        cal_suite = load_calibration_suite(gold_path)
+    except ConfigError as exc:
+        console.print(f"[red]Config error:[/red] {exc}")
+        raise typer.Exit(code=2)
+
+    report = asyncio.run(calibrate_judges(cal_suite))
+    if out:
+        Path(out).write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    console.print(
+        f"\n[bold]Judge Calibration:[/bold] {report.suite_name} ({report.total_cases} gold cases)"
+    )
+    for j in report.judges:
+        rho_s = f" · rho={j.spearman_rho:.3f}" if j.spearman_rho is not None else ""
+        console.print(
+            f"  [bold]{j.provider}/{j.model}[/bold]: "
+            f"kappa={j.cohen_kappa:.3f} · agree={j.agreement * 100:.1f}%{rho_s} · "
+            f"FPR={j.false_positive_rate * 100:.1f}% · FNR={j.false_negative_rate * 100:.1f}% · "
+            f"${j.est_cost_per_1k_evals_usd:.2f}/1k"
+        )
+
+    if min_kappa is not None and (not report.judges or report.judges[0].cohen_kappa < min_kappa):
+        raise typer.Exit(code=1)
+    raise typer.Exit(code=0)
+
+
 def _resolve_suite(suite_path: str | None, named: str | None) -> Suite:
     if named:
         path = resolve_builtin(named)
@@ -298,6 +336,24 @@ def _print_summary(result: RunResult) -> None:
         console.print(
             f"  tokens judge={s.judge_tokens:,} target={s.target_tokens:,} · "
             f"est. cost ${s.cost_usd:.4f}"
+        )
+    if s.cascade_total > 0 and s.cascade_escalation_rate is not None:
+        saved = (1.0 - s.cascade_escalation_rate) * 100.0
+        console.print(
+            f"  cascade {s.cascade_escalated}/{s.cascade_total} escalated "
+            f"({saved:.0f}% frontier judge calls saved)"
+        )
+    if s.classification is not None:
+        cm = s.classification
+        ece_s = f" · ECE={cm.ece:.3f}" if cm.ece is not None else ""
+        cost_s = (
+            f" · avg_loss={cm.mean_misclassification_cost:.2f}"
+            if cm.mean_misclassification_cost is not None
+            else ""
+        )
+        console.print(
+            f"  classification acc={cm.accuracy * 100:.1f}% · "
+            f"macro_F1={cm.macro_f1:.3f}{ece_s}{cost_s}"
         )
     if result.gate_decision is not None:
         _print_gate_decision(result.gate_decision)
