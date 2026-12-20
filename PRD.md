@@ -1,6 +1,8 @@
 # EvalKit
 ### Systematic LLM testing in a YAML file — catch bugs before users do.
 
+> **Historical Note:** This is the original `v0.1.0` PRD. For the current `v0.2.0` architecture (statistical release gates, Gemini Decisions API, tiered cascade verifiers, judge calibration, and multi-turn transcripts), see [`README.md`](README.md) and [`docs/adr/`](docs/adr/).
+
 ---
 
 ## Why Build This
