@@ -108,11 +108,46 @@ class EvaluatorSpec(BaseModel):
     case_sensitive: bool = True  # substring / exact match
 
 
+class GateVerdict(str, Enum):
+    SHIP = "ship"
+    WARN = "warn"
+    BLOCK = "block"
+
+
+class GatePolicy(BaseModel):
+    """Declarative release-decision gate attached to a suite or CLI check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_pass_rate: float = 1.0
+    warn_pass_rate: float | None = None
+    use_ci_lower_bound: bool = False
+    min_mean_score: float | None = None
+    hard_tags: list[str] = Field(default_factory=list)
+    max_latency_p95_ms: float | None = None
+    max_cost_usd: float | None = None
+    max_error_rate: float = 0.0
+
+
+class GateCheck(BaseModel):
+    name: str
+    status: str  # "pass" | "warn" | "fail"
+    actual: str
+    threshold: str
+    detail: str | None = None
+
+
+class GateDecision(BaseModel):
+    verdict: GateVerdict
+    checks: list[GateCheck] = Field(default_factory=list)
+
+
 class TestCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
     input: str
+    tags: list[str] = Field(default_factory=list)
     evaluators: list[EvaluatorSpec] = Field(min_length=1)
 
 
@@ -126,6 +161,9 @@ class Suite(BaseModel):
     target_concurrency: int | None = None  # overrides concurrency for target calls
     judge_concurrency: int | None = None  # bounds in-flight judge/embedding calls
     judge_rps: float | None = None  # optional max judge requests per second
+    trials: int = Field(default=1, ge=1)  # repeated trials per case for pass@k / pass^k
+    min_trial_pass_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    gate: GatePolicy | None = None
     tests: list[TestCase] = Field(min_length=1)
 
 
@@ -156,11 +194,23 @@ class EvalResult(BaseModel):
         return self.status is EvalStatus.PASS
 
 
+class TrialResult(BaseModel):
+    """Single trial outcome when a suite runs with trials > 1."""
+
+    trial_index: int
+    passed: bool
+    response_text: str | None = None
+    latency_ms: float | None = None
+    target_error: str | None = None
+    results: list[EvalResult] = Field(default_factory=list)
+
+
 class CaseResult(BaseModel):
     """Everything that happened for one test case."""
 
     id: str
     input: str
+    tags: list[str] = Field(default_factory=list)
     response_text: str | None = None
     latency_ms: float | None = None
     target_error: str | None = None
@@ -169,10 +219,19 @@ class CaseResult(BaseModel):
     target_tokens: int = 0
     target_cost_usd: float = 0.0
     results: list[EvalResult] = Field(default_factory=list)
+    # Multi-trial reliability metrics (populated when Suite.trials > 1)
+    trials: list[TrialResult] = Field(default_factory=list)
+    trial_pass_rate: float | None = None
+    pass_at_k: float | None = None  # 1.0 if at least 1 trial passed
+    pass_all_k: float | None = None  # 1.0 if every trial passed (pass^k)
+    min_trial_pass_rate: float = 1.0
 
     @property
     def passed(self) -> bool:
-        """A case passes when no evaluator FAILs or ERRORs. SKIP does not fail it."""
+        """A case passes when no evaluator FAILs or ERRORs (or clears min_trial_pass_rate)."""
+        if self.trials:
+            rate = self.trial_pass_rate if self.trial_pass_rate is not None else 0.0
+            return rate >= self.min_trial_pass_rate - 1e-9
         if self.target_error:
             return False
         if not self.results:
@@ -185,6 +244,12 @@ class RunStats(BaseModel):
     passed: int = 0
     failed: int = 0
     pass_rate: float = 0.0
+    pass_rate_ci_low: float | None = None
+    pass_rate_ci_high: float | None = None
+    mean_score: float | None = None
+    trials: int = 1
+    pass_at_k_rate: float | None = None
+    pass_all_k_rate: float | None = None
     latency_p50: float | None = None
     latency_p95: float | None = None
     latency_max: float | None = None
@@ -202,3 +267,4 @@ class RunResult(BaseModel):
     judge_model: str
     cases: list[CaseResult] = Field(default_factory=list)
     stats: RunStats = Field(default_factory=RunStats)
+    gate_decision: GateDecision | None = None

@@ -1,9 +1,10 @@
 """Async run engine: execute a suite against a target and aggregate results.
 
-Each test case calls the target once under `target_concurrency` (defaulting to
-`suite.concurrency`), then runs its evaluators concurrently while throttling
-LLM judge / embedding calls under a separate `judge_concurrency` semaphore and
-optional `judge_rps` rate limiter.
+Each test case calls the target `suite.trials` time(s) under `target_concurrency`
+(defaulting to `suite.concurrency`), then runs its evaluators concurrently while
+throttling LLM judge / embedding calls under `judge_concurrency` and optional
+`judge_rps`. If a suite defines a `gate:` policy, RunEngine computes the
+SHIP / WARN / BLOCK release decision automatically.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Callable
 from evalkit.cost import estimate_cost
 from evalkit.evaluators.base import EvalContext
 from evalkit.evaluators.registry import EvaluatorRegistry, default_registry
+from evalkit.gate import evaluate_gate
 from evalkit.llm_client import ChatResult
 from evalkit.models import (
     CaseResult,
@@ -23,7 +25,9 @@ from evalkit.models import (
     RunResult,
     RunStats,
     Suite,
+    TrialResult,
 )
+from evalkit.stats import bootstrap_mean_ci
 from evalkit.target import Target
 
 ProgressCb = Callable[[CaseResult], None]
@@ -84,6 +88,12 @@ def _parse_usage(usage: dict | None) -> tuple[int, int, int]:
     return prompt_t, completion_t, total_t
 
 
+def _single_trial_passed(target_error: str | None, results: list[EvalResult]) -> bool:
+    if target_error or not results:
+        return False
+    return all(r.status in (EvalStatus.PASS, EvalStatus.SKIP) for r in results)
+
+
 class RunEngine:
     def __init__(
         self,
@@ -126,15 +136,25 @@ class RunEngine:
 
         cases = await asyncio.gather(*(run_one(c) for c in self.suite.tests))
         target_model = self.suite.target.model if self.suite.target else None
-        stats = _aggregate(cases, self.suite.llm_judge.model, target_model=target_model)
-        return RunResult(
+        stats = _aggregate(
+            cases,
+            self.suite.llm_judge.model,
+            target_model=target_model,
+            trials=self.suite.trials,
+        )
+        run_result = RunResult(
             suite_name=self.suite.name,
             judge_model=self.suite.llm_judge.model,
             cases=list(cases),
             stats=stats,
         )
+        if self.suite.gate is not None:
+            run_result.gate_decision = evaluate_gate(run_result, self.suite.gate)
+        return run_result
 
-    async def _run_case(self, case, *, target_sem: asyncio.Semaphore, judge) -> CaseResult:
+    async def _execute_one_trial(
+        self, case, *, target_sem: asyncio.Semaphore, judge
+    ) -> tuple[str | None, float | None, str | None, int, int, int, float, list[EvalResult]]:
         async with target_sem:
             resp = await self.target.call(case.input)
 
@@ -146,21 +166,8 @@ class RunEngine:
             prompt_tokens=t_prompt if (t_prompt or t_comp) else None,
             completion_tokens=t_comp if (t_prompt or t_comp) else None,
         )
-
-        case_result = CaseResult(
-            id=case.id,
-            input=case.input,
-            response_text=resp.text,
-            latency_ms=resp.latency_ms,
-            target_error=resp.error,
-            target_prompt_tokens=t_prompt,
-            target_completion_tokens=t_comp,
-            target_tokens=t_total,
-            target_cost_usd=t_cost,
-        )
         if resp.error:
-            # Skip evaluation if the target never answered; the case fails.
-            return case_result
+            return resp.text, resp.latency_ms, resp.error, t_prompt, t_comp, t_total, t_cost, []
 
         ctx = EvalContext(
             input=case.input,
@@ -168,10 +175,84 @@ class RunEngine:
             latency_ms=resp.latency_ms,
             judge=judge,
         )
-        case_result.results = await asyncio.gather(
-            *(_safe_eval(ev, ctx) for ev in self._evaluators[case.id])
+        results = list(
+            await asyncio.gather(*(_safe_eval(ev, ctx) for ev in self._evaluators[case.id]))
         )
-        return case_result
+        return resp.text, resp.latency_ms, None, t_prompt, t_comp, t_total, t_cost, results
+
+    async def _run_case(self, case, *, target_sem: asyncio.Semaphore, judge) -> CaseResult:
+        n_trials = max(1, self.suite.trials)
+        if n_trials == 1:
+            text, lat, err, tp, tc, tt, cost, results = await self._execute_one_trial(
+                case, target_sem=target_sem, judge=judge
+            )
+            return CaseResult(
+                id=case.id,
+                input=case.input,
+                tags=list(case.tags),
+                response_text=text,
+                latency_ms=lat,
+                target_error=err,
+                target_prompt_tokens=tp,
+                target_completion_tokens=tc,
+                target_tokens=tt,
+                target_cost_usd=cost,
+                results=results,
+                min_trial_pass_rate=self.suite.min_trial_pass_rate,
+            )
+
+        raw_trials = await asyncio.gather(
+            *(
+                self._execute_one_trial(case, target_sem=target_sem, judge=judge)
+                for _ in range(n_trials)
+            )
+        )
+        trial_objs: list[TrialResult] = []
+        latencies: list[float] = []
+        tp_sum = tc_sum = tt_sum = 0
+        cost_sum = 0.0
+        for idx, (text, lat, err, tp, tc, tt, cost, results) in enumerate(raw_trials):
+            passed = _single_trial_passed(err, results)
+            trial_objs.append(
+                TrialResult(
+                    trial_index=idx,
+                    passed=passed,
+                    response_text=text,
+                    latency_ms=lat,
+                    target_error=err,
+                    results=results,
+                )
+            )
+            if lat is not None:
+                latencies.append(lat)
+            tp_sum += tp
+            tc_sum += tc
+            tt_sum += tt
+            cost_sum += cost
+
+        passed_count = sum(1 for t in trial_objs if t.passed)
+        pass_rate = passed_count / n_trials
+        # Surface the first failing trial (if any) as the representative output for inspection,
+        # otherwise the first trial.
+        rep = next((t for t in trial_objs if not t.passed), trial_objs[0])
+        return CaseResult(
+            id=case.id,
+            input=case.input,
+            tags=list(case.tags),
+            response_text=rep.response_text,
+            latency_ms=(sum(latencies) / len(latencies)) if latencies else None,
+            target_error=rep.target_error,
+            target_prompt_tokens=tp_sum,
+            target_completion_tokens=tc_sum,
+            target_tokens=tt_sum,
+            target_cost_usd=cost_sum,
+            results=rep.results,
+            trials=trial_objs,
+            trial_pass_rate=pass_rate,
+            pass_at_k=1.0 if passed_count > 0 else 0.0,
+            pass_all_k=1.0 if passed_count == n_trials else 0.0,
+            min_trial_pass_rate=self.suite.min_trial_pass_rate,
+        )
 
 
 async def _safe_eval(evaluator, ctx: EvalContext) -> EvalResult:
@@ -201,13 +282,37 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * frac
 
 
-def _aggregate(cases, judge_model: str, target_model: str | None = None) -> RunStats:
+def _all_eval_results(case: CaseResult) -> list[EvalResult]:
+    if case.trials:
+        return [r for t in case.trials for r in t.results]
+    return case.results
+
+
+def _aggregate(
+    cases: list[CaseResult],
+    judge_model: str,
+    target_model: str | None = None,
+    trials: int = 1,
+) -> RunStats:
     total = len(cases)
     passed = sum(1 for c in cases if c.passed)
-    latencies = [c.latency_ms for c in cases if c.latency_ms is not None]
-    judge_tokens = sum(r.judge_tokens for c in cases for r in c.results)
-    judge_prompt = sum(r.judge_prompt_tokens for c in cases for r in c.results)
-    judge_comp = sum(r.judge_completion_tokens for c in cases for r in c.results)
+    pass_vec = [1.0 if c.passed else 0.0 for c in cases]
+    ci_low, ci_high = bootstrap_mean_ci(pass_vec) if pass_vec else (None, None)
+
+    latencies: list[float] = []
+    for c in cases:
+        if c.trials:
+            latencies.extend(t.latency_ms for t in c.trials if t.latency_ms is not None)
+        elif c.latency_ms is not None:
+            latencies.append(c.latency_ms)
+
+    all_evals = [r for c in cases for r in _all_eval_results(c)]
+    scores = [r.score for r in all_evals if r.score is not None]
+    mean_score = (sum(scores) / len(scores)) if scores else None
+
+    judge_tokens = sum(r.judge_tokens for r in all_evals)
+    judge_prompt = sum(r.judge_prompt_tokens for r in all_evals)
+    judge_comp = sum(r.judge_completion_tokens for r in all_evals)
 
     has_judge_split = (judge_prompt > 0) or (judge_comp > 0)
     judge_cost = estimate_cost(
@@ -222,11 +327,23 @@ def _aggregate(cases, judge_model: str, target_model: str | None = None) -> RunS
     if target_cost == 0.0 and target_tokens > 0 and target_model:
         target_cost = estimate_cost(target_model, target_tokens)
 
+    pass_at_k_rate = None
+    pass_all_k_rate = None
+    if trials > 1 and total > 0:
+        pass_at_k_rate = sum(c.pass_at_k or 0.0 for c in cases) / total
+        pass_all_k_rate = sum(c.pass_all_k or 0.0 for c in cases) / total
+
     return RunStats(
         total=total,
         passed=passed,
         failed=total - passed,
         pass_rate=(passed / total) if total else 0.0,
+        pass_rate_ci_low=ci_low,
+        pass_rate_ci_high=ci_high,
+        mean_score=mean_score,
+        trials=trials,
+        pass_at_k_rate=pass_at_k_rate,
+        pass_all_k_rate=pass_all_k_rate,
         latency_p50=_percentile(latencies, 50) if latencies else None,
         latency_p95=_percentile(latencies, 95) if latencies else None,
         latency_max=max(latencies) if latencies else None,
